@@ -744,7 +744,8 @@ async def test_e2e_unsupported_tool_calls_not_executed():
                 model="mock-model",
                 provider="mock",
                 finish_reason="tool_calls",
-            )
+            ),
+            "Thank you Ali Khan, an agent will reach out shortly.",
         ]
     )
 
@@ -766,7 +767,7 @@ async def test_e2e_unsupported_tool_calls_not_executed():
         "name": "Ali Khan",
         "phone": "+923001234567",
     }
-    assert output.response == "I have noted your contact details."
+    assert output.response == "Thank you Ali Khan, an agent will reach out shortly."
 
     # Verify zero mutations or tool execution against mock db
     mock_db.add.assert_not_called()

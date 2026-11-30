@@ -554,4 +554,280 @@ describe("Frontend Chat State Store (Phase 7 - Step 7B)", () => {
       assert.strictEqual(state.status, "idle");
     });
   });
+
+  describe("Reactive isSending and Loading State Lifecycle", () => {
+    test("successful turn emits final subscriber snapshot where isSending is false and assistant message is present", async () => {
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes("/preview-token")) {
+          return new Response(
+            JSON.stringify({
+              token: "preview-token-xyz",
+              expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.includes("/messages")) {
+          return new Response(
+            JSON.stringify({
+              conversation_id: "conv-101",
+              message: {
+                id: "msg-assistant-101",
+                role: "assistant",
+                content: "How may I help you today?",
+                created_at: new Date().toISOString(),
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      };
+
+      const store = new ChatStore({ businessId: "biz-1", client: mockClient });
+      const subscriberEvents: Array<{
+        status: string;
+        isSending: boolean;
+        messagesCount: number;
+        hasAssistantMessage: boolean;
+      }> = [];
+
+      store.subscribe(() => {
+        const snapshot = store.getSnapshot();
+        subscriberEvents.push({
+          status: snapshot.status,
+          isSending: store.isSending,
+          messagesCount: snapshot.messages.length,
+          hasAssistantMessage: snapshot.messages.some((m) => m.role === "assistant"),
+        });
+      });
+
+      assert.strictEqual(store.isSending, false);
+      await store.sendMessage("Hello there!");
+
+      // Must have recorded notifications during turn
+      assert.ok(subscriberEvents.length >= 2);
+
+      // Initial sending event: isSending is true, user message is present
+      const firstEvent = subscriberEvents[0];
+      assert.strictEqual(firstEvent.status, "sending");
+      assert.strictEqual(firstEvent.isSending, true);
+      assert.strictEqual(firstEvent.messagesCount, 1);
+      assert.strictEqual(firstEvent.hasAssistantMessage, false);
+
+      // Final event: assistant message has arrived, isSending MUST be false
+      const finalEvent = subscriberEvents[subscriberEvents.length - 1];
+      assert.strictEqual(finalEvent.status, "ready");
+      assert.strictEqual(finalEvent.isSending, false);
+      assert.strictEqual(finalEvent.messagesCount, 2);
+      assert.strictEqual(finalEvent.hasAssistantMessage, true);
+
+      // Store getter also reports false
+      assert.strictEqual(store.isSending, false);
+      assert.strictEqual(store.getSnapshot().status, "ready");
+    });
+
+    test("failed turn clears isSending on the final subscriber snapshot and exposes error state", async () => {
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes("/preview-token")) {
+          return new Response(
+            JSON.stringify({
+              token: "preview-token-xyz",
+              expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.includes("/messages")) {
+          return new Response(
+            JSON.stringify({ detail: "Service temporarily unavailable." }),
+            { status: 503, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      };
+
+      const store = new ChatStore({ businessId: "biz-1", client: mockClient });
+      const subscriberEvents: Array<{
+        status: string;
+        isSending: boolean;
+        error: string | null;
+      }> = [];
+
+      store.subscribe(() => {
+        const snapshot = store.getSnapshot();
+        subscriberEvents.push({
+          status: snapshot.status,
+          isSending: store.isSending,
+          error: snapshot.error,
+        });
+      });
+
+      await store.sendMessage("Will this fail?");
+
+      assert.ok(subscriberEvents.length >= 2);
+
+      // Final event must clear loading indicator and report error
+      const finalEvent = subscriberEvents[subscriberEvents.length - 1];
+      assert.strictEqual(finalEvent.status, "error");
+      assert.strictEqual(finalEvent.isSending, false);
+      assert.ok(finalEvent.error);
+
+      // Store level assertions
+      assert.strictEqual(store.isSending, false);
+      assert.strictEqual(store.getSnapshot().status, "error");
+      assert.strictEqual(store.getSnapshot().lastFailedRequest !== null, true);
+    });
+
+    test("retryLastMessage clears isSending when retry turn succeeds", async () => {
+      let attempts = 0;
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes("/preview-token")) {
+          return new Response(
+            JSON.stringify({
+              token: "preview-token-xyz",
+              expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.includes("/messages")) {
+          attempts++;
+          if (attempts === 1) {
+            return new Response(
+              JSON.stringify({ detail: "Gateway timeout" }),
+              { status: 504, headers: { "Content-Type": "application/json" } }
+            );
+          }
+          return new Response(
+            JSON.stringify({
+              conversation_id: "conv-retry-1",
+              message: {
+                id: "msg-assistant-retry-1",
+                role: "assistant",
+                content: "Recovered successfully!",
+                created_at: new Date().toISOString(),
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      };
+
+      const store = new ChatStore({ businessId: "biz-1", client: mockClient });
+      await store.sendMessage("Attempt that fails first");
+
+      assert.strictEqual(store.isSending, false);
+      assert.strictEqual(store.getSnapshot().status, "error");
+
+      const retryEvents: Array<{ status: string; isSending: boolean; messagesCount: number }> = [];
+      store.subscribe(() => {
+        const snapshot = store.getSnapshot();
+        retryEvents.push({
+          status: snapshot.status,
+          isSending: store.isSending,
+          messagesCount: snapshot.messages.length,
+        });
+      });
+
+      await store.retryLastMessage();
+
+      assert.ok(retryEvents.length >= 2);
+      // First retry event must show sending
+      assert.strictEqual(retryEvents[0].status, "sending");
+      assert.strictEqual(retryEvents[0].isSending, true);
+
+      // Final event must clear loading and show assistant response
+      const finalRetryEvent = retryEvents[retryEvents.length - 1];
+      assert.strictEqual(finalRetryEvent.status, "ready");
+      assert.strictEqual(finalRetryEvent.isSending, false);
+      assert.strictEqual(finalRetryEvent.messagesCount, 2);
+
+      assert.strictEqual(store.isSending, false);
+      assert.strictEqual(store.getSnapshot().status, "ready");
+      assert.strictEqual(store.getSnapshot().lastFailedRequest, null);
+    });
+
+    test("token acquisition outside message submission represents loading_token without setting isSending", async () => {
+      let resolvePreview: (value: Response) => void;
+      const previewPromise = new Promise<Response>((resolve) => {
+        resolvePreview = resolve;
+      });
+
+      globalThis.fetch = async () => previewPromise;
+
+      const store = new ChatStore({ businessId: "biz-1", client: mockClient });
+      const refreshPromise = store.refreshToken();
+
+      // Outside of sending, status is loading_token and isSending is false
+      assert.strictEqual(store.getSnapshot().status, "loading_token");
+      assert.strictEqual(store.isSending, false);
+
+      resolvePreview!(
+        new Response(
+          JSON.stringify({
+            token: "tok-fresh",
+            expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+          }),
+          { status: 200, headers: { "Content-Type": "application/json" } }
+        )
+      );
+
+      await refreshPromise;
+      assert.strictEqual(store.getSnapshot().status, "ready");
+      assert.strictEqual(store.isSending, false);
+    });
+
+    test("concurrency protection prevents duplicate concurrent submissions", async () => {
+      let messageCalls = 0;
+      globalThis.fetch = async (input) => {
+        const url = String(input);
+        if (url.includes("/preview-token")) {
+          return new Response(
+            JSON.stringify({
+              token: "preview-token-xyz",
+              expires_at: new Date(Date.now() + 15 * 60 * 1000).toISOString(),
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        if (url.includes("/messages")) {
+          messageCalls++;
+          await new Promise((resolve) => setTimeout(resolve, 30));
+          return new Response(
+            JSON.stringify({
+              conversation_id: "conv-conc-1",
+              message: {
+                id: "msg-assistant-conc-1",
+                role: "assistant",
+                content: "First turn reply",
+                created_at: new Date().toISOString(),
+              },
+            }),
+            { status: 200, headers: { "Content-Type": "application/json" } }
+          );
+        }
+        return new Response("Not found", { status: 404 });
+      };
+
+      const store = new ChatStore({ businessId: "biz-1", client: mockClient });
+      const p1 = store.sendMessage("First message");
+      const p2 = store.sendMessage("Concurrent duplicate message");
+
+      await Promise.all([p1, p2]);
+
+      // Only one network call was dispatched
+      assert.strictEqual(messageCalls, 1);
+      // Only 2 messages in conversation (1 user + 1 assistant)
+      const state = store.getSnapshot();
+      assert.strictEqual(state.messages.length, 2);
+      assert.strictEqual(state.messages[0].content, "First message");
+      assert.strictEqual(state.status, "ready");
+      assert.strictEqual(store.isSending, false);
+    });
+  });
 });

@@ -1186,6 +1186,52 @@ A text input can pass through the orchestrator and produce a grounded response u
 
 
 
+\### Phase 6 Implementation Summary
+
+
+
+Phase 6 (AI Orchestrator) is completed with the following modular sub-phases:
+
+
+
+\* \*\*Phase 6A — Controlled Tool System\*\*:
+
+  \* `BaseTool` abstract interface with Pydantic argument validation and safe JSON/error serialization.
+
+  \* `ToolRegistry` with explicit agent allowlists (`AGENT_TOOL_ALLOWLISTS`).
+
+  \* `SearchKnowledgeTool` implementing tenant-isolated RAG retrieval.
+
+  \* `ToolExecutionContext` enforcing immutable server-derived `business_id`.
+
+
+
+\* \*\*Phase 6B — Specialized Agents & Routing\*\*:
+
+  \* `BaseAgent`, `ChatAgent`, `LeadAgent`, `BookingAgent`, `VoiceAgent` implementations.
+
+  \* `AgentRegistry` managing singleton, stateless agent instances.
+
+  \* Deterministic agent routing via `resolve_agent()`.
+
+  \* Dynamic prompt builder integrating specialized agent instructions and untrusted business configuration isolation.
+
+
+
+\* \*\*Phase 6C — Multi-Turn Tool Execution Loop\*\*:
+
+  \* Iterative tool execution loop inside `AIOrchestrator.handle_turn()`.
+
+  \* Configurable loop limits: maximum 3 iterations and 5 total tool calls per turn.
+
+  \* Option A text-only termination fallback (`tools=None`) when limits are reached without text.
+
+  \* Hardened error handling for duplicate IDs, missing IDs, malformed JSON, and tool execution exceptions.
+
+  \* Active tool scope restricted to `search_knowledge` for Phase 6.
+
+
+
 \---
 
 

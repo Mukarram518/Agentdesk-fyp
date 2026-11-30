@@ -1230,6 +1230,50 @@ These limits reduce abuse and runaway AI behavior.
 
 
 
+\### Multi-Turn Tool Execution Security Controls (Phase 6)
+
+
+
+The AI Orchestrator enforces the following security controls during tool execution:
+
+
+
+1\. \*\*Hardened Execution Limits\*\*:
+
+   \* `DEFAULT_MAX_TOOL_ITERATIONS = 3`: Maximum iterations of tool execution per user turn.
+
+   \* `DEFAULT_MAX_TOTAL_TOOL_CALLS = 5`: Cumulative limit of tool invocations per turn.
+
+   \* \*\*Option A Fallback Termination\*\*: If the iteration or call limit is reached without the model generating text, a final generation request with `tools=None` is dispatched to synthesize a grounded response. If this fails or returns empty text, a safe error message is returned.
+
+
+
+2\. \*\*Immutable Server Context (`ToolExecutionContext`)\*\*:
+
+   \* Tenant identity (`business_id`) and database session (`db`) are injected strictly by the backend runtime.
+
+   \* Tool arguments from the LLM cannot override or supply `business_id`. Cross-tenant queries are structurally prevented.
+
+
+
+3\. \*\*Restricted Production Tool Scope\*\*:
+
+   \* In Phase 6, `search_knowledge` is the only active production tool enabled across specialized agents (`chat`, `lead`, `booking`, `voice`).
+
+   \* Domain-specific tools (booking, lead persistence, WhatsApp, voice) remain disabled until their respective phases.
+
+
+
+4\. \*\*Phase 7 Architectural Consideration (user\_id Ingress Promotion)\*\*:
+
+   \* In Phase 6 (web chat widget ingress), `user_id` resolution from `turn_input.metadata.get("user_id")` is secure because public widget schemas forbid client metadata injection (`extra="forbid"`).
+
+   \* For Phase 7 (WhatsApp, omnichannel webhooks, and CRM ingress), relying on untyped `metadata["user_id"]` introduces security risks if an ingress route forwards unvalidated metadata.
+
+   \* \*\*Requirement\*\*: In Phase 7, `user_id: Optional[uuid.UUID]` must be promoted to a strongly-typed top-level field on `AgentTurnInput`, populated solely by authenticated middleware/route handlers.
+
+
+
 \---
 
 

@@ -2,6 +2,7 @@
 
 import asyncio
 import math
+import threading
 from typing import Any, List, Optional
 
 from app.providers.embeddings.base import (
@@ -38,6 +39,8 @@ class LocalSentenceTransformerProvider(EmbeddingProvider):
         # Allows injecting a pre-instantiated or mocked model instance (ideal for offline tests)
         self._model = model_instance
         self._local_files_only = local_files_only
+        self._thread_lock = threading.Lock()
+        self._async_lock: Optional[asyncio.Lock] = None
 
     @property
     def dimension(self) -> int:
@@ -57,27 +60,42 @@ class LocalSentenceTransformerProvider(EmbeddingProvider):
         return self._model is not None
 
     def _get_model(self) -> Any:
-        """Lazily imports and instantiates the SentenceTransformer model on first use."""
+        """Lazily imports and instantiates the SentenceTransformer model on first use (thread-safe)."""
         if self._model is None:
-            try:
-                from sentence_transformers import SentenceTransformer
-            except (ImportError, ModuleNotFoundError) as err:
-                raise RuntimeError(
-                    "The 'sentence-transformers' package is required for LocalSentenceTransformerProvider. "
-                    "Please install it with 'pip install sentence-transformers'."
-                ) from err
+            with self._thread_lock:
+                if self._model is None:
+                    try:
+                        from sentence_transformers import SentenceTransformer
+                    except (ImportError, ModuleNotFoundError) as err:
+                        raise RuntimeError(
+                            "The 'sentence-transformers' package is required for LocalSentenceTransformerProvider. "
+                            "Please install it with 'pip install sentence-transformers'."
+                        ) from err
 
-            try:
-                self._model = SentenceTransformer(
-                    self._model_name,
-                    local_files_only=self._local_files_only,
-                )
-            except Exception as exc:
-                raise RuntimeError(
-                    f"Failed to load sentence-transformers model '{self._model_name}': {exc}"
-                ) from exc
+                    try:
+                        self._model = SentenceTransformer(
+                            self._model_name,
+                            local_files_only=self._local_files_only,
+                        )
+                    except Exception as exc:
+                        raise RuntimeError(
+                            f"Failed to load sentence-transformers model '{self._model_name}': {exc}"
+                        ) from exc
 
         return self._model
+
+    async def _get_model_async(self) -> Any:
+        """Asynchronously and safely retrieves or initializes the model without blocking the event loop."""
+        if self._model is not None:
+            return self._model
+
+        if self._async_lock is None:
+            self._async_lock = asyncio.Lock()
+
+        async with self._async_lock:
+            if self._model is None:
+                self._model = await asyncio.to_thread(self._get_model)
+            return self._model
 
     def _validate_and_convert_vector(self, raw_embedding: Any) -> List[float]:
         """Validates vector dimensions, finite numeric values, and unit normalization."""
@@ -114,7 +132,7 @@ class LocalSentenceTransformerProvider(EmbeddingProvider):
     ) -> List[float]:
         """Generates a 384-dimensional normalized embedding for a single text string."""
         formatted_text = self.format_prefixed_text(text, prefix=prefix, is_query=is_query)
-        model = self._get_model()
+        model = await self._get_model_async()
 
         try:
             raw_embedding = await asyncio.to_thread(
@@ -140,7 +158,7 @@ class LocalSentenceTransformerProvider(EmbeddingProvider):
             return []
 
         formatted_list = self.format_prefixed_batch(texts, prefix=prefix, is_query=is_query)
-        model = self._get_model()
+        model = await self._get_model_async()
 
         try:
             raw_embeddings = await asyncio.to_thread(

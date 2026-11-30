@@ -155,6 +155,10 @@ class Settings(BaseSettings):
     GROQ_TIMEOUT_SECONDS: float = 30.0
     GROQ_MAX_RETRIES: int = 2
 
+    # AI Orchestrator Tool Execution Loop Settings (Phase 6C)
+    MAX_TOOL_ITERATIONS: int = 3
+    MAX_TOTAL_TOOL_CALLS: int = 5
+
 
 @lru_cache()
 def get_settings() -> Settings:

@@ -3,6 +3,8 @@
 import re
 from typing import Optional
 
+from app.agents.base import BaseAgent
+from app.agents.registry import AgentRegistry, default_agent_registry
 from app.orchestrator.schemas import (
     AgentConfig,
     AgentType,
@@ -11,12 +13,29 @@ from app.orchestrator.schemas import (
 )
 
 
+# 0. Knowledge Search Directive Patterns
+# Directives targeting knowledge base or uploaded document search route to FAQ/Chat,
+# preventing meta-instructions containing quoted price/cost terms from triggering Lead intent.
+KNOWLEDGE_SEARCH_DIRECTIVE_REGEX = re.compile(
+    r"\b(?:"
+    r"knowledge\s+search\s+tool|"
+    r"search_knowledge|"
+    r"search\s+(?:the\s+)?knowledge\s*base|"
+    r"search\s+(?:the\s+|in\s+(?:the\s+)?)?(?:uploaded|attached)\s+(?:pdf|doc|docx|file|document)s?|"
+    r"search\s+(?:the\s+)?(?:uploaded\s+)?pdf\s+for|"
+    r"use\s+(?:the\s+)?(?:knowledge\s+search(?:\s+tool)?|search\s+tool)|"
+    r"(?:look\s*up|find|retrieve)\s+(?:in|from)\s+(?:the\s+)?(?:knowledge\s*base|uploaded|attached|document|pdf)"
+    r")\b",
+    re.IGNORECASE,
+)
+
 # 1. Lead / Buying Intent Patterns (English, Roman Urdu, Native Urdu)
 # Checked before appointment so fee/cost inquiries (e.g., 'consultation fee') route to Lead
 LEAD_REGEX = re.compile(
     r"\b(?:"
     # English
     r"buy|buying|purchase|purchasing|price|pricing|cost|costs|package|packages|quote|quotation|hire|order|ordering|fee|fees|charges|rate|rates|"
+    r"how\s+much\b|"
     # Roman Urdu
     r"kharidna|kharidne|kharid|keemat|qimat|dam|daam|"
     r"price\s+kya|cost\s+kitni|charges\s+kya|fee\s+kitni|fees\s+kitni|rate\s+kya"
@@ -27,10 +46,17 @@ LEAD_REGEX = re.compile(
 )
 
 # 2. Appointment Patterns (English, Roman Urdu, Native Urdu)
+# Standalone 'book' removed to prevent false positives with nouns (e.g. 'Zain Book Shop', 'textbook')
 APPOINTMENT_REGEX = re.compile(
     r"\b(?:"
     # English
-    r"appointment|appointments|book|booking|schedule|scheduling|consultation|meeting|slot|slots|reschedule|reserve|reservation|"
+    r"appointment|appointments|booking|bookings|schedule|scheduling|consultation|consultations|meeting|meetings|slot|slots|reschedule|reserve|reservation|reservations|"
+    r"book\s+(?:an?\s+)?(?:appointment|meeting|consultation|session|slot|call|table|visit)|"
+    r"book\s+(?:for|on|at|now|today|online|in)|"
+    r"(?:i\s+)?(?:want|need|like|wish)\s+to\s+book|"
+    r"(?:can|could|may)\s+i\s+book|"
+    r"how\s+to\s+book|"
+    r"reserve\s+(?:an?\s+)?(?:slot|appointment|table|seat)|"
     # Roman Urdu
     r"mulaqat|mulaqaat|rabta karna|waqt chahiye|time chahiye|"
     # Common collocations like 'book karwana', 'mil sakti hai'
@@ -39,7 +65,7 @@ APPOINTMENT_REGEX = re.compile(
     r"available\s+hai"
     r")\b|"
     # Native Urdu script
-    r"[\u0600-\u06FF]*(?:اپائنٹمنٹ|بکنگ|بک|مشاورت|میٹنگ|شیڈول|ملاقات|ریزرویشن|سلاٹ|سلاٹس|دستیاب)[\u0600-\u06FF]*",
+    r"[\u0600-\u06FF]*(?:اپائنٹمنٹ|بکنگ|مشاورت|میٹنگ|شیڈول|ملاقات|ریزرویشن|سلاٹ|سلاٹس|دستیاب)[\u0600-\u06FF]*",
     re.IGNORECASE,
 )
 
@@ -75,33 +101,40 @@ def detect_intent(message: str) -> IntentType:
     """Deterministically detects customer intent from input message.
 
     Priority hierarchy:
-    1. LEAD (Buying intent, pricing inquiries, package questions, fees)
-    2. APPOINTMENT (Explicit booking, meeting, or scheduling requests)
-    3. FAQ (Informational inquiries about business, hours, services)
-    4. GENERAL (Greetings, polite pleasantries, gratitude, farewells)
-    5. UNKNOWN (Unmatched, ambiguous, or empty input)
+    1. KNOWLEDGE SEARCH (Directives targeting knowledge base / uploaded docs route to FAQ)
+    2. LEAD (Buying intent, pricing inquiries, package questions, fees)
+    3. APPOINTMENT (Explicit booking, meeting, or scheduling requests)
+    4. FAQ (Informational inquiries about business, hours, services)
+    5. GENERAL (Greetings, polite pleasantries, gratitude, farewells)
+    6. UNKNOWN (Unmatched, ambiguous, or empty input)
     """
     cleaned = message.strip()
     if not cleaned:
         return IntentType.UNKNOWN
 
-    # Priority 1: Buying / Lead Intent (takes precedence on fee/pricing inquiries)
+    # Priority 1: Explicit Knowledge Search Directives
+    # Directives targeting knowledge retrieval route to FAQ (which resolves to ChatAgent)
+    # even when search terms contain pricing or purchasing keywords.
+    if KNOWLEDGE_SEARCH_DIRECTIVE_REGEX.search(cleaned):
+        return IntentType.FAQ
+
+    # Priority 2: Buying / Lead Intent (takes precedence on fee/pricing inquiries)
     if LEAD_REGEX.search(cleaned):
         return IntentType.LEAD
 
-    # Priority 2: Appointment & Booking Intent
+    # Priority 3: Appointment & Booking Intent
     if APPOINTMENT_REGEX.search(cleaned):
         return IntentType.APPOINTMENT
 
-    # Priority 3: Informational / FAQ Intent
+    # Priority 4: Informational / FAQ Intent
     if FAQ_REGEX.search(cleaned):
         return IntentType.FAQ
 
-    # Priority 4: General Greeting & Pleasantry Intent
+    # Priority 5: General Greeting & Pleasantry Intent
     if GENERAL_REGEX.search(cleaned):
         return IntentType.GENERAL
 
-    # Priority 5: Fallback to Unknown Intent
+    # Priority 6: Fallback to Unknown Intent
     return IntentType.UNKNOWN
 
 
@@ -138,3 +171,19 @@ def select_agent(
 
     # Rule 4: FAQ, General conversation, and Unknown fallback
     return AgentType.CHAT
+
+
+def resolve_agent(
+    intent: IntentType,
+    channel: ChannelType,
+    agent_config: Optional[AgentConfig] = None,
+    registry: Optional[AgentRegistry] = None,
+) -> BaseAgent:
+    """Deterministically resolves the specialized BaseAgent instance for the turn.
+
+    1. Selects the active AgentType using select_agent(intent, channel, agent_config).
+    2. Resolves and returns the validated BaseAgent singleton from the AgentRegistry.
+    """
+    agent_type = select_agent(intent=intent, channel=channel, agent_config=agent_config)
+    effective_registry = registry if registry is not None else default_agent_registry
+    return effective_registry.get_agent(agent_type)

@@ -74,13 +74,13 @@ def format_agent_configuration(agent_config: AgentConfig) -> str:
     """Formats agent behavioral preferences enclosed in XML tags."""
     lines = [
         AGENT_CONFIG_START,
-        f"Response Tone: {agent_config.tone}",
+        f"Response Tone: {_escape_xml_text(agent_config.tone)}",
         f"Chat Enabled: {agent_config.chat_enabled}",
         f"Lead Capture Enabled: {agent_config.lead_enabled}",
         f"Voice Enabled: {agent_config.voice_enabled}",
     ]
     if agent_config.greeting:
-        lines.append(f"Configured Greeting: {agent_config.greeting}")
+        lines.append(f"Configured Greeting: {_escape_xml_text(agent_config.greeting)}")
     lines.append(AGENT_CONFIG_END)
     return "\n".join(lines)
 
@@ -159,15 +159,17 @@ def build_system_prompt(
     language: Optional[LanguageCode] = None,
     channel: Optional[ChannelType] = None,
     retrieved_knowledge_str: Optional[str] = None,
+    agent_instructions: Optional[str] = None,
 ) -> str:
     """Builds the comprehensive, guardrailed system prompt.
 
     Structure:
     1. System instructions & persona
     2. Channel & Language directives
-    3. Business Profile & Configuration
-    4. Critical Security & Untrusted Data Guardrails
-    5. Delimited Retrieved Knowledge
+    3. Specialized Agent Operational Directives (when present)
+    4. Business Profile & Configuration
+    5. Critical Security & Untrusted Data Guardrails
+    6. Delimited Retrieved Knowledge
     """
     effective_config = agent_config or AgentConfig()
     effective_lang = language or LanguageCode.EN
@@ -178,6 +180,16 @@ def build_system_prompt(
         "Your purpose is to assist customers politely, accurately, and efficiently using the business's verified knowledge base.",
         "",
         get_language_instruction(effective_lang),
+    ]
+
+    if agent_instructions and agent_instructions.strip():
+        parts.extend([
+            "",
+            "SPECIALIZED AGENT OPERATIONAL DIRECTIVES:",
+            agent_instructions.strip(),
+        ])
+
+    parts.extend([
         "",
         format_business_profile(business_name=business_name, business_slug=business_slug),
         "",
@@ -188,7 +200,7 @@ def build_system_prompt(
         "VERIFIED BUSINESS KNOWLEDGE CONTEXT (UNTRUSTED REFERENCE DATA):",
         retrieved_knowledge_str
         or format_retrieved_knowledge([]),
-    ]
+    ])
     return "\n".join(parts)
 
 

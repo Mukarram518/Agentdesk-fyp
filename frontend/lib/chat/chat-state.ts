@@ -85,7 +85,7 @@ export class ChatStore {
   }
 
   get isSending(): boolean {
-    return this.isSubmitting || this.state.status === "sending";
+    return this.state.status === "sending";
   }
 
   getSnapshot = (): ChatState => {

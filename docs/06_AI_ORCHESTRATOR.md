@@ -1256,6 +1256,22 @@ cancel\_calendar\_event
 
 The exact tool list is controlled by implementation and approved scope.
 
+### Phase 6 Implementation Scope
+
+In Phase 6, `search_knowledge` is the sole active production tool registered in `ToolRegistry`:
+
+* All specialized agents (`chat`, `lead`, `booking`, `voice`) are configured with `["search_knowledge"]` in `AGENT_TOOL_ALLOWLISTS`.
+* Domain-specific tools (such as lead capture/update, appointment booking, calendar integration, WhatsApp messaging, and voice tools) are deferred to subsequent phases (Phases 8-12) and will be registered as those phases are implemented.
+
+### Tool Execution Context
+
+Tool execution is governed by a server-side immutable context (`ToolExecutionContext`):
+
+* Server-derived: Contains the database session (`db`), validated `business_id`, resolved `agent_type`, `channel`, and `user_id`.
+* Tenant isolation: The `business_id` is established server-side from verified session/widget authentication, preventing tenant identity spoofing via LLM tool arguments or client payload.
+* Tool argument validation: Arguments are validated against strict Pydantic schemas before tool invocation.
+* Safe serialization: Execution results are encapsulated in `ToolResult` and safely serialized to JSON or error payloads.
+
 
 
 \---
@@ -2159,6 +2175,40 @@ This protects against:
 \* accidental repeated bookings
 
 \* resource exhaustion
+
+
+
+\### Multi-Turn Tool Execution Loop Implementation
+
+
+
+Inside `AIOrchestrator.handle_turn()`, tool execution runs in an iterative, multi-turn loop:
+
+
+
+\* \*\*Default Limits\*\*:
+
+  \* `DEFAULT_MAX_TOOL_ITERATIONS = 3`: Maximum iterations of tool calling permitted in a single turn.
+
+  \* `DEFAULT_MAX_TOTAL_TOOL_CALLS = 5`: Hard cap on cumulative tool calls across all iterations in a turn.
+
+\* \*\*Per-Iteration Execution\*\*:
+
+  1\. The LLM receives messages and permitted tool definitions derived from the resolved specialized agent's `allowed_tools` and `ToolRegistry`.
+
+  2\. If the LLM requests tool calls, each call is validated, checked against remaining total call limits, and executed using `ToolExecutionContext`.
+
+  3\. Execution results are serialized into `tool` messages and appended to message history.
+
+  4\. Missing or empty IDs, duplicate IDs in a single turn, and tool execution exceptions are safely caught and returned as structured tool error payloads.
+
+\* \*\*Option A Text-Only Termination\*\*:
+
+  \* If the loop reaches its iteration limit (`max_tool_iterations`) or total tool-call limit (`max_total_tool_calls`) without the model producing a user-facing text response, the orchestrator issues a final generation request with `tools=None`.
+
+  \* This forces the LLM to synthesize a grounded text response from accumulated tool results without triggering additional tool calls.
+
+  \* If the final call fails or returns empty text, the orchestrator returns a safe, localized fallback response.
 
 
 

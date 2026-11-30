@@ -1,5 +1,6 @@
 """AgentDesk FastAPI Application Entrypoint."""
 
+import asyncio
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 from fastapi import FastAPI
@@ -27,6 +28,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     except Exception as exc:
         logger.warning(f"Could not initialize ARQ Redis pool on startup: {exc}. Background jobs disabled.")
         app.state.arq_pool = None
+
+    # Warm up local embedding model during startup in non-testing environments
+    if settings.ENVIRONMENT != "testing":
+        try:
+            from app.providers.embeddings import get_embedding_provider
+            provider = get_embedding_provider()
+            if hasattr(provider, "_get_model_async"):
+                await provider._get_model_async()
+            elif hasattr(provider, "_get_model"):
+                await asyncio.to_thread(provider._get_model)
+            logger.info("Local embedding model warmed up.")
+        except Exception as exc:
+            logger.warning(f"Could not warm up embedding model on startup: {exc}")
 
     yield
 

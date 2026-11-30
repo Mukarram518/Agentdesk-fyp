@@ -30,6 +30,7 @@ Verifies:
 
 import asyncio
 import math
+import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
@@ -436,3 +437,95 @@ def test_get_embedding_provider_default_testing(monkeypatch):
     monkeypatch.setenv("ENVIRONMENT", "testing")
     provider = get_embedding_provider()
     assert isinstance(provider, MockEmbeddingProvider)
+
+
+# =====================================================================
+# 4. Non-Blocking & Concurrent Lazy Initialization Tests
+# =====================================================================
+
+@pytest.mark.asyncio
+async def test_local_provider_lazy_initialization_via_to_thread():
+    """Verifies that model initialization is offloaded to a thread and not run on the event loop."""
+    event_loop_thread = threading.get_ident()
+    init_thread = None
+    mock_model = MagicMock()
+    mock_model.encode.return_value = _make_unit_vector(384)
+
+    def mock_init(*args, **kwargs):
+        nonlocal init_thread
+        init_thread = threading.get_ident()
+        return mock_model
+
+    provider = LocalSentenceTransformerProvider()
+    assert provider.is_loaded is False
+
+    with patch("sentence_transformers.SentenceTransformer", side_effect=mock_init):
+        res = await provider.embed_text("Test query")
+        assert len(res) == 384
+        assert provider.is_loaded is True
+        assert init_thread is not None
+        assert init_thread != event_loop_thread, "Model initialization ran on the event loop thread!"
+
+
+@pytest.mark.asyncio
+async def test_local_provider_concurrent_initialization_single_instance():
+    """Verifies that multiple concurrent requests only initialize the model once."""
+    init_count = 0
+    mock_model = MagicMock()
+    mock_model.encode.return_value = _make_unit_vector(384)
+
+    def mock_init(*args, **kwargs):
+        nonlocal init_count
+        init_count += 1
+        import time
+        time.sleep(0.05)
+        return mock_model
+
+    provider = LocalSentenceTransformerProvider()
+    assert provider.is_loaded is False
+
+    with patch("sentence_transformers.SentenceTransformer", side_effect=mock_init) as mock_cls:
+        # Fan out 10 concurrent embedding requests
+        results = await asyncio.gather(*(
+            provider.embed_text(f"Concurrent query {i}")
+            for i in range(10)
+        ))
+        assert len(results) == 10
+        assert all(len(r) == 384 for r in results)
+        assert init_count == 1, f"Expected 1 initialization, got {init_count}"
+        mock_cls.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_local_provider_already_loaded_fast_path():
+    """Verifies that when the model is already loaded, _get_model_async does not use to_thread for loading."""
+    mock_model = MagicMock()
+    mock_model.encode.return_value = _make_unit_vector(384)
+    provider = LocalSentenceTransformerProvider(model_instance=mock_model)
+
+    with patch("asyncio.to_thread", side_effect=asyncio.to_thread) as spy_to_thread:
+        await provider.embed_text("Fast path query")
+        # asyncio.to_thread was called for model.encode, NOT for _get_model
+        assert spy_to_thread.call_count == 1
+        assert spy_to_thread.call_args[0][0] == mock_model.encode
+
+
+@pytest.mark.asyncio
+async def test_fastapi_lifespan_warmup_in_non_testing():
+    """Verifies that FastAPI lifespan triggers embedding warmup in non-testing mode."""
+    from app.main import app, lifespan
+    mock_provider = MagicMock()
+    mock_provider._get_model_async = AsyncMock()
+
+    with patch("app.main.settings") as mock_settings, \
+         patch("app.providers.embeddings.get_embedding_provider", return_value=mock_provider), \
+         patch("app.main.create_arq_pool", new_callable=AsyncMock), \
+         patch("app.main.close_arq_pool", new_callable=AsyncMock), \
+         patch("app.main.close_database", new_callable=AsyncMock), \
+         patch("app.main.close_redis", new_callable=AsyncMock):
+
+        mock_settings.APP_NAME = "AgentDesk"
+        mock_settings.ENVIRONMENT = "development"
+
+        async with lifespan(app):
+            mock_provider._get_model_async.assert_awaited_once()

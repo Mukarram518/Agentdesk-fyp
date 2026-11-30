@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.business import Business
+from app.agents import BaseAgent, AgentRegistry, default_agent_registry
 from app.orchestrator.language import detect_language
 from app.orchestrator.prompts import (
     build_llm_messages,
@@ -16,6 +17,7 @@ from app.orchestrator.prompts import (
 from app.orchestrator.schemas import (
     AgentConfig,
     AgentTurnInput,
+    AgentType,
     ChannelType,
     LanguageCode,
 )
@@ -79,6 +81,7 @@ class ContextBuilder:
         knowledge_service: Optional[KnowledgeService] = None,
         business_repo: Optional[BusinessRepository] = None,
         agent_config_service: Optional[AgentConfigService] = None,
+        agent_registry: Optional[AgentRegistry] = None,
         max_history_turns: int = DEFAULT_MAX_HISTORY_TURNS,
         knowledge_top_k: int = DEFAULT_KNOWLEDGE_TOP_K,
         knowledge_score_threshold: float = DEFAULT_KNOWLEDGE_SCORE_THRESHOLD,
@@ -86,6 +89,7 @@ class ContextBuilder:
         self.knowledge_service = knowledge_service or default_knowledge_service
         self.business_repo = business_repo or default_business_repo
         self.agent_config_service = agent_config_service or default_agent_config_service
+        self.agent_registry = agent_registry if agent_registry is not None else default_agent_registry
         self.max_history_turns = max_history_turns
         self.knowledge_top_k = knowledge_top_k
         self.knowledge_score_threshold = knowledge_score_threshold
@@ -96,6 +100,8 @@ class ContextBuilder:
         turn_input: AgentTurnInput,
         agent_config: Optional[AgentConfig] = None,
         business: Optional[Business] = None,
+        agent_type: Optional[AgentType] = None,
+        agent: Optional[BaseAgent] = None,
     ) -> OrchestratorContext:
         """Constructs the complete tenant-scoped orchestrator context.
 
@@ -202,6 +208,19 @@ class ContextBuilder:
             recent_history = list(turn_input.history[-self.max_history_turns:])
 
         # 7. Construct Guardrailed System Prompt and Messages
+        specialized_agent: Optional[BaseAgent] = None
+        if agent is not None:
+            specialized_agent = agent
+        elif agent_type is not None:
+            specialized_agent = self.agent_registry.get_agent(agent_type)
+
+        agent_instructions: Optional[str] = None
+        if specialized_agent is not None:
+            agent_instructions = specialized_agent.get_system_instructions(
+                language=effective_language,
+                agent_config=effective_config,
+            )
+
         knowledge_str = format_retrieved_knowledge(retrieved_items)
         system_prompt = build_system_prompt(
             business_name=business_name,
@@ -210,6 +229,7 @@ class ContextBuilder:
             language=effective_language,
             channel=turn_input.channel,
             retrieved_knowledge_str=knowledge_str,
+            agent_instructions=agent_instructions,
         )
 
         messages = build_llm_messages(
@@ -244,6 +264,9 @@ async def build_orchestrator_context(
     turn_input: AgentTurnInput,
     agent_config: Optional[AgentConfig] = None,
     business: Optional[Business] = None,
+    agent_type: Optional[AgentType] = None,
+    agent: Optional[BaseAgent] = None,
+    agent_registry: Optional[AgentRegistry] = None,
     knowledge_service: Optional[KnowledgeService] = None,
     business_repo: Optional[BusinessRepository] = None,
     max_history_turns: int = DEFAULT_MAX_HISTORY_TURNS,
@@ -254,6 +277,7 @@ async def build_orchestrator_context(
     builder = ContextBuilder(
         knowledge_service=knowledge_service,
         business_repo=business_repo,
+        agent_registry=agent_registry,
         max_history_turns=max_history_turns,
         knowledge_top_k=knowledge_top_k,
         knowledge_score_threshold=knowledge_score_threshold,
@@ -263,5 +287,7 @@ async def build_orchestrator_context(
         turn_input=turn_input,
         agent_config=agent_config,
         business=business,
+        agent_type=agent_type,
+        agent=agent,
     )
 
