@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime
 from typing import List, Optional, TYPE_CHECKING
-from sqlalchemy import String, Boolean, DateTime, func, text
+from sqlalchemy import String, Boolean, DateTime, Integer, CheckConstraint, func, text
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -52,6 +52,20 @@ class Business(Base):
         JSONB,
         default=list,
         server_default=text("'[]'::jsonb"),
+        nullable=False,
+    )
+    public_widget_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        default=uuid.uuid4,
+        server_default=func.gen_random_uuid(),
+        unique=True,
+        index=True,
+        nullable=False,
+    )
+    widget_token_version: Mapped[int] = mapped_column(
+        Integer,
+        default=1,
+        server_default=text("1"),
         nullable=False,
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -116,8 +130,17 @@ class Business(Base):
 
         return validate_business_origin(origin, self.allowed_origins)
 
+    __table_args__ = (
+        CheckConstraint(
+            "widget_token_version >= 1",
+            name="check_businesses_widget_token_version_positive",
+        ),
+    )
+
     def __repr__(self) -> str:
         return (
             f"<Business id={self.id} name={self.name} slug={self.slug} "
-            f"is_active={self.is_active} allowed_origins={self.allowed_origins}>"
+            f"is_active={self.is_active} public_widget_id={self.public_widget_id} "
+            f"widget_token_version={self.widget_token_version} "
+            f"allowed_origins={self.allowed_origins}>"
         )

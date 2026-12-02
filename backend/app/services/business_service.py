@@ -8,6 +8,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import logger
+from app.core.widget_auth import validate_allowed_origins
 from app.models.business import Business
 from app.models.business_member import BusinessMember, MemberRole
 from app.models.user import User
@@ -199,6 +200,114 @@ class BusinessService:
                 return full_m.business, full_m
 
         return None
+
+    async def get_widget_settings(
+        self,
+        db: AsyncSession,
+        business_id: uuid.UUID,
+    ) -> Business:
+        """Retrieves active business widget identity and origin settings for an authorized business."""
+        if not business_id or not isinstance(business_id, uuid.UUID):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Valid business_id is required.",
+            )
+
+        business = await self.business_repo.get_by_id(
+            db,
+            business_id=business_id,
+            only_active=True,
+        )
+        if business is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Business not found.",
+            )
+        return business
+
+    async def update_allowed_origins(
+        self,
+        db: AsyncSession,
+        business_id: uuid.UUID,
+        allowed_origins: List[str],
+    ) -> Business:
+        """Validates, normalizes, and persists allowed_origins for an authorized business."""
+        if not business_id or not isinstance(business_id, uuid.UUID):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Valid business_id is required.",
+            )
+
+        try:
+            normalized_origins = validate_allowed_origins(allowed_origins)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
+
+        business = await self.business_repo.update_allowed_origins(
+            db=db,
+            business_id=business_id,
+            allowed_origins=normalized_origins,
+        )
+        if business is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Business not found.",
+            )
+
+        logger.info(
+            f"Updated allowed_origins for business_id={business.id} "
+            f"(count={len(business.allowed_origins)})"
+        )
+        return business
+
+    async def rotate_public_widget_id(
+        self,
+        db: AsyncSession,
+        business_id: uuid.UUID,
+        max_attempts: int = 3,
+    ) -> Business:
+        """Transactionally rotates public_widget_id and increments widget_token_version."""
+        if not business_id or not isinstance(business_id, uuid.UUID):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Valid business_id is required.",
+            )
+
+        last_error: Optional[Exception] = None
+        for _ in range(max_attempts):
+            try:
+                async with db.begin_nested():
+                    business = await self.business_repo.rotate_public_widget_id(
+                        db=db,
+                        business_id=business_id,
+                    )
+                if business is None:
+                    raise HTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="Business not found.",
+                    )
+
+                logger.info(
+                    f"Rotated public_widget_id for business_id={business.id} "
+                    f"to token_version={business.widget_token_version}"
+                )
+                return business
+            except IntegrityError as exc:
+                last_error = exc
+                logger.warning(
+                    f"Unique collision rotating public_widget_id for business_id={business_id}; retrying."
+                )
+
+        logger.error(
+            f"Exhausted retries rotating public_widget_id for business_id={business_id}: {last_error}"
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Unable to generate a unique public widget identifier. Please try again.",
+        )
 
 
 business_service = BusinessService()

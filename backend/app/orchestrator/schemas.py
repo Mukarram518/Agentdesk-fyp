@@ -126,6 +126,10 @@ class AgentTurnInput(BaseModel):
         default=None,
         description="Optional customer phone or identifier",
     )
+    user_id: Optional[uuid.UUID] = Field(
+        default=None,
+        description="Optional server-verified user UUID (None for anonymous public customers)",
+    )
     language: Optional[LanguageCode] = Field(
         default=None,
         description="Explicit or pre-detected language code",

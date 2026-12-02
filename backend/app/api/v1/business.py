@@ -1,17 +1,27 @@
 """Business API routes for AgentDesk onboarding, listing, and tenant scoping."""
 
 import uuid
-from typing import List, Tuple
+from typing import List, Optional, Tuple
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import get_current_user
-from app.api.dependencies.business import get_current_business_membership
+from app.api.dependencies.business import (
+    get_current_business_membership,
+    require_business_owner,
+)
 from app.core.database import get_db
 from app.models.business import Business
 from app.models.business_member import BusinessMember
 from app.models.user import User
-from app.schemas.business import BusinessCreate, BusinessResponse
+from app.schemas.business import (
+    BusinessCreate,
+    BusinessResponse,
+    BusinessWidgetOriginsUpdate,
+    BusinessWidgetRotateRequest,
+    BusinessWidgetRotateResponse,
+    BusinessWidgetSettingsResponse,
+)
 from app.services.business_service import business_service
 
 router = APIRouter()
@@ -89,6 +99,82 @@ async def get_current_business(
     """
     business, membership = business_and_member
     return BusinessResponse.from_orm_business(business, role=membership.role)
+
+
+@router.get(
+    "/current/widget",
+    response_model=BusinessWidgetSettingsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get current business public widget identity and allowed origins",
+)
+async def get_current_business_widget_settings(
+    business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
+    db: AsyncSession = Depends(get_db),
+) -> BusinessWidgetSettingsResponse:
+    """Retrieves public widget identity, token version, and allowed origins for the owner's business."""
+    business, _ = business_and_member
+    loaded = await business_service.get_widget_settings(db, business_id=business.id)
+    return BusinessWidgetSettingsResponse.from_orm_business(loaded)
+
+
+@router.put(
+    "/current/widget",
+    response_model=BusinessWidgetSettingsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Replace current business widget allowed origins (PUT)",
+)
+async def update_current_business_widget_origins_put(
+    payload: BusinessWidgetOriginsUpdate,
+    business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
+    db: AsyncSession = Depends(get_db),
+) -> BusinessWidgetSettingsResponse:
+    """Validates, normalizes, and updates allowed_origins for the authenticated owner's business."""
+    business, _ = business_and_member
+    updated = await business_service.update_allowed_origins(
+        db=db,
+        business_id=business.id,
+        allowed_origins=payload.allowed_origins,
+    )
+    return BusinessWidgetSettingsResponse.from_orm_business(updated)
+
+
+@router.patch(
+    "/current/widget",
+    response_model=BusinessWidgetSettingsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Update current business widget allowed origins (PATCH)",
+)
+async def update_current_business_widget_origins_patch(
+    payload: BusinessWidgetOriginsUpdate,
+    business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
+    db: AsyncSession = Depends(get_db),
+) -> BusinessWidgetSettingsResponse:
+    """Validates, normalizes, and updates allowed_origins for the authenticated owner's business."""
+    business, _ = business_and_member
+    updated = await business_service.update_allowed_origins(
+        db=db,
+        business_id=business.id,
+        allowed_origins=payload.allowed_origins,
+    )
+    return BusinessWidgetSettingsResponse.from_orm_business(updated)
+
+
+@router.post(
+    "/current/widget/rotate",
+    response_model=BusinessWidgetRotateResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Rotate public widget identifier and increment token version",
+)
+async def rotate_current_business_public_widget_id(
+    payload: Optional[BusinessWidgetRotateRequest] = None,
+    business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
+    db: AsyncSession = Depends(get_db),
+) -> BusinessWidgetRotateResponse:
+    """Rotates public_widget_id and increments widget_token_version transactionally."""
+    _ = payload  # Validated via strict schema (rejects injected fields like business_id)
+    business, _ = business_and_member
+    rotated = await business_service.rotate_public_widget_id(db, business_id=business.id)
+    return BusinessWidgetRotateResponse.from_orm_business(rotated)
 
 
 @router.get(

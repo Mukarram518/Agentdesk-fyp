@@ -240,22 +240,12 @@ class AIOrchestrator:
         )
 
         # 7. Construct Server-Verified Immutable Execution Context
-        user_id: Optional[uuid.UUID] = None
-        raw_user_id = turn_input.metadata.get("user_id") if turn_input.metadata else None
-        if isinstance(raw_user_id, uuid.UUID):
-            user_id = raw_user_id
-        elif isinstance(raw_user_id, str):
-            try:
-                user_id = uuid.UUID(raw_user_id)
-            except ValueError:
-                user_id = None
-
         tool_context = ToolExecutionContext(
             db=db,
             business_id=business_id,
             agent_type=agent,
             channel=turn_input.channel,
-            user_id=user_id,
+            user_id=turn_input.user_id,
         )
 
         # 8. Multi-Turn Tool Execution Loop (Phase 6C)

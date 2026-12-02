@@ -65,6 +65,18 @@ class WidgetTokenPayload(BaseModel):
     jti: str = Field(..., description="Unique cryptographic nonce/identifier for the token.")
     token_type: str = Field(default="widget", description="Token scope identifier.")
     is_preview: bool = Field(default=False, description="Whether token was issued for dashboard preview.")
+    origin: Optional[str] = Field(
+        default=None,
+        description="Normalized RFC 6454 origin bound to public widget tokens.",
+    )
+    token_version: Optional[int] = Field(
+        default=None,
+        description="Positive integer token version for public widget token revocation.",
+    )
+    user_id: Optional[uuid.UUID] = Field(
+        default=None,
+        description="Authenticated dashboard user UUID for preview widget tokens.",
+    )
 
 
 MIN_WIDGET_SECRET_LENGTH = 32
@@ -107,6 +119,9 @@ def generate_widget_token(
     expire_minutes: Optional[int] = None,
     issued_at: Optional[datetime] = None,
     is_preview: bool = False,
+    origin: Optional[str] = None,
+    token_version: Optional[int] = None,
+    user_id: Optional[uuid.UUID] = None,
 ) -> str:
     """Generates a cryptographically signed HMAC-SHA256 JWT widget token.
 
@@ -116,6 +131,9 @@ def generate_widget_token(
         expire_minutes: Token validity in minutes (defaults to WIDGET_TOKEN_EXPIRE_MINUTES or 15).
         issued_at: Optional explicit issue time (defaults to current UTC time).
         is_preview: Whether the token is scoped for dashboard preview.
+        origin: Normalized RFC 6454 origin required for public widget tokens.
+        token_version: Positive integer token version required for public widget tokens.
+        user_id: Optional authenticated dashboard user UUID included in preview tokens.
 
     Returns:
         Compact URL-safe JWT string: header.payload.signature
@@ -133,6 +151,46 @@ def generate_widget_token(
             f"Token validity must be a positive integer, got {validity_minutes}."
         )
 
+    if type(is_preview) is not bool:
+        raise WidgetTokenError(
+            f"Invalid 'is_preview' value: expected boolean, got {type(is_preview).__name__}."
+        )
+
+    normalized_origin: Optional[str] = None
+    validated_user_id: Optional[uuid.UUID] = None
+
+    if is_preview:
+        if origin is not None or token_version is not None:
+            raise WidgetTokenError(
+                "Preview widget tokens must not include 'origin' or 'token_version' claims."
+            )
+        if user_id is not None:
+            if not isinstance(user_id, uuid.UUID):
+                try:
+                    if not isinstance(user_id, str):
+                        raise TypeError("expected UUID")
+                    validated_user_id = uuid.UUID(user_id)
+                except (ValueError, TypeError) as e:
+                    raise WidgetTokenError(
+                        f"Invalid 'user_id' for preview widget token: {user_id}"
+                    ) from e
+            else:
+                validated_user_id = user_id
+    else:
+        if user_id is not None:
+            raise WidgetTokenError(
+                "Public widget tokens must not include a 'user_id' claim."
+            )
+        normalized_origin = normalize_origin(origin)
+        if not normalized_origin:
+            raise WidgetTokenError(
+                "Public widget tokens require a valid normalized 'origin' claim."
+            )
+        if type(token_version) is not int or token_version < 1:
+            raise WidgetTokenError(
+                "Public widget tokens require a positive integer 'token_version' claim."
+            )
+
     now = issued_at or datetime.now(timezone.utc)
     exp = now + timedelta(minutes=validity_minutes)
 
@@ -147,6 +205,11 @@ def generate_widget_token(
     }
     if is_preview:
         payload["is_preview"] = True
+        if validated_user_id is not None:
+            payload["user_id"] = str(validated_user_id)
+    else:
+        payload["origin"] = normalized_origin
+        payload["token_version"] = token_version
 
     header_bytes = json.dumps(header, separators=(",", ":"), sort_keys=True).encode("utf-8")
     payload_bytes = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -300,6 +363,56 @@ def verify_widget_token(
     else:
         is_preview = False
 
+    # 9. Validate mode-specific claims for public vs preview tokens
+    verified_origin: Optional[str] = None
+    verified_token_version: Optional[int] = None
+    verified_user_id: Optional[uuid.UUID] = None
+
+    if is_preview:
+        if payload.get("origin") is not None:
+            raise WidgetTokenError(
+                "Preview widget tokens must not contain an 'origin' claim."
+            )
+        if payload.get("token_version") is not None:
+            raise WidgetTokenError(
+                "Preview widget tokens must not contain a 'token_version' claim."
+            )
+        raw_user_id = payload.get("user_id")
+        if raw_user_id is not None:
+            if not isinstance(raw_user_id, str) or not raw_user_id.strip():
+                raise WidgetTokenError(
+                    "Invalid 'user_id' claim in preview widget token."
+                )
+            try:
+                verified_user_id = uuid.UUID(raw_user_id)
+            except (ValueError, TypeError) as e:
+                raise WidgetTokenError(
+                    f"Invalid 'user_id' UUID in preview widget token: {raw_user_id}"
+                ) from e
+    else:
+        if payload.get("user_id") is not None:
+            raise WidgetTokenError(
+                "Public widget tokens must not contain a 'user_id' claim."
+            )
+        raw_origin = payload.get("origin")
+        if not isinstance(raw_origin, str) or not raw_origin:
+            raise WidgetTokenError(
+                "Missing or invalid 'origin' claim in public widget token."
+            )
+        normalized_origin = normalize_origin(raw_origin)
+        if not normalized_origin or raw_origin != normalized_origin:
+            raise WidgetTokenError(
+                "Public widget token 'origin' claim must be a valid normalized origin."
+            )
+        verified_origin = normalized_origin
+
+        raw_token_version = payload.get("token_version")
+        if type(raw_token_version) is not int or raw_token_version < 1:
+            raise WidgetTokenError(
+                "Missing or invalid 'token_version' claim in public widget token."
+            )
+        verified_token_version = raw_token_version
+
     return WidgetTokenPayload(
         business_id=business_id,
         issued_at=datetime.fromtimestamp(iat_ts, tz=timezone.utc),
@@ -307,6 +420,9 @@ def verify_widget_token(
         jti=jti.strip(),
         token_type="widget",
         is_preview=is_preview,
+        origin=verified_origin,
+        token_version=verified_token_version,
+        user_id=verified_user_id,
     )
 
 
@@ -327,7 +443,13 @@ def normalize_origin(origin: Optional[str]) -> Optional[str]:
         return None
 
     cleaned = origin.strip()
-    if not cleaned or cleaned.lower() in ("null", "*") or any(c.isspace() or not c.isprintable() or c == "\x00" for c in cleaned):
+    if (
+        not cleaned
+        or cleaned.lower() in ("null", "*")
+        or "?" in cleaned
+        or "#" in cleaned
+        or any(c.isspace() or not c.isprintable() or c == "\x00" for c in cleaned)
+    ):
         return None
 
     try:
@@ -356,7 +478,8 @@ def normalize_origin(origin: Optional[str]) -> Optional[str]:
             else:
                 port_str = f":{port}"
 
-        return f"{scheme}://{hostname}{port_str}"
+        formatted_host = f"[{hostname}]" if ":" in hostname else hostname
+        return f"{scheme}://{formatted_host}{port_str}"
     except (ValueError, TypeError, AttributeError):
         return None
 
@@ -449,3 +572,107 @@ def validate_preview_origin(candidate_origin: Optional[str]) -> bool:
         return False
 
     return normalized_candidate in trusted_origins
+
+
+MAX_ALLOWED_ORIGINS = 20
+DEVELOPMENT_LOCAL_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
+
+
+def validate_allowed_origins(
+    origins: Any,
+    environment: Optional[str] = None,
+    max_origins: int = MAX_ALLOWED_ORIGINS,
+) -> List[str]:
+    """Validates, normalizes, and deduplicates a business's allowed_origins list.
+
+    Security & policy rules:
+    - Input must be a list of origin strings (empty list is valid and denies public widget access).
+    - Reuses normalize_origin() so malformed strings, wildcards ('*'), 'null', paths,
+      queries, fragments, credentials, and unsupported schemes are rejected.
+    - Deduplicates normalized origins while preserving order.
+    - Enforces a maximum of 20 distinct normalized origins.
+    - Allows HTTPS origins in all environments; allows HTTP only for localhost
+      development hosts in non-production environments.
+    """
+    if not isinstance(origins, list):
+        raise ValueError("allowed_origins must be a list of origin strings.")
+
+    if len(origins) > max_origins * 2:
+        raise ValueError(
+            f"Too many origins supplied; at most {max_origins} allowed origins are permitted."
+        )
+
+    env = (
+        environment
+        if environment is not None
+        else (get_settings().ENVIRONMENT or "development")
+    ).strip().lower()
+    normalized_origins: List[str] = []
+    seen = set()
+
+    for raw_entry in origins:
+        if not isinstance(raw_entry, str) or not raw_entry.strip():
+            raise ValueError("Each allowed origin must be a non-empty string.")
+
+        normalized = normalize_origin(raw_entry)
+        if not normalized:
+            raise ValueError(
+                f"Invalid origin '{raw_entry}'. Origins must use http or https without paths, "
+                "queries, fragments, credentials, or wildcards."
+            )
+
+        parsed = urlsplit(normalized)
+        if parsed.scheme == "http":
+            hostname = (parsed.hostname or "").lower()
+            if env == "production":
+                raise ValueError(
+                    f"Invalid origin '{raw_entry}'. Only HTTPS origins are permitted in production."
+                )
+            if hostname not in DEVELOPMENT_LOCAL_HOSTS:
+                raise ValueError(
+                    f"Invalid origin '{raw_entry}'. Non-HTTPS origins are permitted only for local "
+                    "development hosts (localhost, 127.0.0.1, [::1])."
+                )
+
+        if normalized not in seen:
+            seen.add(normalized)
+            normalized_origins.append(normalized)
+
+    if len(normalized_origins) > max_origins:
+        raise ValueError(f"A maximum of {max_origins} allowed origins is permitted.")
+
+    return normalized_origins
+
+
+def validate_public_origin_policy(
+    origin: Optional[str],
+    environment: Optional[str] = None,
+) -> Optional[str]:
+    """Normalizes and validates a single origin under the public widget origin policy.
+
+    Security rules:
+    - Uses normalize_origin() to reject null, wildcards, paths, queries, fragments,
+      credentials, control characters, and non-HTTP/HTTPS schemes.
+    - Allows HTTPS origins in all environments (including IPv6 hosts).
+    - Allows HTTP only for local development hosts (localhost, 127.0.0.1, ::1) when
+      environment != 'production'.
+    - Rejects plain HTTP public customer origins in all environments, and rejects all
+      HTTP origins in production.
+    """
+    normalized = normalize_origin(origin)
+    if not normalized:
+        return None
+
+    env = (
+        environment
+        if environment is not None
+        else (get_settings().ENVIRONMENT or "development")
+    ).strip().lower()
+
+    parsed = urlsplit(normalized)
+    if parsed.scheme == "http":
+        hostname = (parsed.hostname or "").lower()
+        if env == "production" or hostname not in DEVELOPMENT_LOCAL_HOSTS:
+            return None
+
+    return normalized

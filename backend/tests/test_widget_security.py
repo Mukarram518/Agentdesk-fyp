@@ -63,6 +63,8 @@ def test_valid_widget_token():
         secret=TEST_WIDGET_SECRET,
         expire_minutes=15,
         issued_at=now,
+        origin="HTTPS://Widget-Client.COM/",
+        token_version=1,
     )
 
     assert isinstance(token, str)
@@ -78,6 +80,10 @@ def test_valid_widget_token():
     assert payload.business_id == biz_id
     assert payload.token_type == "widget"
     assert payload.jti != ""
+    assert payload.is_preview is False
+    assert payload.origin == "https://widget-client.com"
+    assert payload.token_version == 1
+    assert payload.user_id is None
     assert int(payload.issued_at.timestamp()) == int(now.timestamp())
     assert int(payload.expires_at.timestamp()) == int((now + timedelta(minutes=15)).timestamp())
 
@@ -85,7 +91,12 @@ def test_valid_widget_token():
 def test_invalid_signature():
     """Verifies rejection when token is verified with wrong secret or signature is tampered."""
     biz_id = uuid.uuid4()
-    token = generate_widget_token(business_id=biz_id, secret=TEST_WIDGET_SECRET)
+    token = generate_widget_token(
+        business_id=biz_id,
+        secret=TEST_WIDGET_SECRET,
+        origin="https://widget-client.com",
+        token_version=1,
+    )
 
     # 1. Verification with wrong secret fails
     with pytest.raises(WidgetTokenInvalidSignatureError, match="Invalid widget token signature"):
@@ -111,6 +122,8 @@ def test_expired_token():
         secret=TEST_WIDGET_SECRET,
         expire_minutes=15,
         issued_at=past_time,
+        origin="https://widget-client.com",
+        token_version=1,
     )
 
     with pytest.raises(WidgetTokenExpiredError, match="Widget token has expired"):
@@ -140,6 +153,8 @@ def test_malformed_token():
         business_id=uuid.uuid4(),
         secret=TEST_WIDGET_SECRET,
         issued_at=future_time,
+        origin="https://widget-client.com",
+        token_version=1,
     )
     with pytest.raises(WidgetTokenError, match="in the future"):
         verify_widget_token(future_token, secret=TEST_WIDGET_SECRET)
@@ -166,7 +181,12 @@ def test_tenant_identity_from_verified_token():
     biz_a = uuid.uuid4()
     biz_b = uuid.uuid4()
 
-    token_a = generate_widget_token(business_id=biz_a, secret=TEST_WIDGET_SECRET)
+    token_a = generate_widget_token(
+        business_id=biz_a,
+        secret=TEST_WIDGET_SECRET,
+        origin="https://widget-client.com",
+        token_version=1,
+    )
     payload = verify_widget_token(token_a, secret=TEST_WIDGET_SECRET)
 
     assert payload.business_id == biz_a
@@ -359,7 +379,12 @@ async def test_get_verified_widget_business_success():
         await db.refresh(biz)
 
         # Generate valid token
-        token = generate_widget_token(business_id=biz.id, secret=TEST_WIDGET_SECRET)
+        token = generate_widget_token(
+            business_id=biz.id,
+            secret=TEST_WIDGET_SECRET,
+            origin="https://widget-client.com",
+            token_version=1,
+        )
         payload = verify_widget_token(token, secret=TEST_WIDGET_SECRET)
 
         # Mock request with matching origin
@@ -390,7 +415,12 @@ async def test_get_verified_widget_business_unauthorized_origin():
         await db.commit()
         await db.refresh(biz)
 
-        token = generate_widget_token(business_id=biz.id, secret=TEST_WIDGET_SECRET)
+        token = generate_widget_token(
+            business_id=biz.id,
+            secret=TEST_WIDGET_SECRET,
+            origin="https://widget-client.com",
+            token_version=1,
+        )
         payload = verify_widget_token(token, secret=TEST_WIDGET_SECRET)
 
         # Mock request with untrusted origin
@@ -421,7 +451,12 @@ async def test_get_verified_widget_business_inactive():
         await db.commit()
         await db.refresh(biz)
 
-        token = generate_widget_token(business_id=biz.id, secret=TEST_WIDGET_SECRET)
+        token = generate_widget_token(
+            business_id=biz.id,
+            secret=TEST_WIDGET_SECRET,
+            origin="https://widget-client.com",
+            token_version=1,
+        )
         payload = verify_widget_token(token, secret=TEST_WIDGET_SECRET)
 
         req = MagicMock()
@@ -663,7 +698,12 @@ async def test_get_verified_widget_business_nonexistent_business():
     """Verifies HTTP 404 when a validly signed token contains a nonexistent business UUID."""
     async with async_session_factory() as db:
         nonexistent_id = uuid.uuid4()
-        token = generate_widget_token(business_id=nonexistent_id, secret=TEST_WIDGET_SECRET)
+        token = generate_widget_token(
+            business_id=nonexistent_id,
+            secret=TEST_WIDGET_SECRET,
+            origin="https://widget-client.com",
+            token_version=1,
+        )
         payload = verify_widget_token(token, secret=TEST_WIDGET_SECRET)
 
         req = MagicMock()
@@ -707,3 +747,559 @@ def test_no_circular_dependencies():
     assert hasattr(app.core.widget_auth, "verify_widget_token")
     assert hasattr(app.api.dependencies.widget, "get_verified_widget_business")
     assert hasattr(app.api.dependencies, "get_verified_widget_business")
+
+
+# =====================================================================
+# 5. Step 7A.2.1: Public & Preview Widget JWT Claims & Validation
+# =====================================================================
+
+
+def test_public_widget_token_requires_valid_origin_and_positive_token_version():
+    """Public token generation enforces normalized origin, positive int token_version, and no user_id."""
+    biz_id = uuid.uuid4()
+
+    # Valid normalized origin + positive integer token_version
+    token = generate_widget_token(
+        business_id=biz_id,
+        secret=TEST_WIDGET_SECRET,
+        origin="HTTP://Example.COM:8080/",
+        token_version=3,
+    )
+    payload = verify_widget_token(token, secret=TEST_WIDGET_SECRET)
+    assert payload.is_preview is False
+    assert payload.origin == "http://example.com:8080"
+    assert payload.token_version == 3
+    assert payload.user_id is None
+
+    # Invalid / missing origins rejected at generation
+    for bad_origin in [None, "", "   ", "*", "null", "https://example.com/path", "ftp://example.com"]:
+        with pytest.raises(WidgetTokenError, match="origin"):
+            generate_widget_token(
+                business_id=biz_id,
+                secret=TEST_WIDGET_SECRET,
+                origin=bad_origin,
+                token_version=1,
+            )
+
+    # Invalid / non-positive / boolean token_version rejected at generation
+    for bad_version in [None, 0, -1, True, False, "1", 1.5]:
+        with pytest.raises(WidgetTokenError, match="token_version"):
+            generate_widget_token(
+                business_id=biz_id,
+                secret=TEST_WIDGET_SECRET,
+                origin="https://example.com",
+                token_version=bad_version,  # type: ignore[arg-type]
+            )
+
+    # Public tokens must not accept user_id
+    with pytest.raises(WidgetTokenError, match="user_id"):
+        generate_widget_token(
+            business_id=biz_id,
+            secret=TEST_WIDGET_SECRET,
+            origin="https://example.com",
+            token_version=1,
+            user_id=uuid.uuid4(),
+        )
+
+
+def test_preview_widget_token_user_id_and_claim_isolation():
+    """Preview token generation allows optional user_id and rejects public-only claims."""
+    biz_id = uuid.uuid4()
+    owner_id = uuid.uuid4()
+
+    # Preview token with user_id
+    token_with_user = generate_widget_token(
+        business_id=biz_id,
+        secret=TEST_WIDGET_SECRET,
+        is_preview=True,
+        user_id=owner_id,
+    )
+    payload_with_user = verify_widget_token(token_with_user, secret=TEST_WIDGET_SECRET)
+    assert payload_with_user.is_preview is True
+    assert payload_with_user.user_id == owner_id
+    assert payload_with_user.origin is None
+    assert payload_with_user.token_version is None
+
+    # Preview token without user_id (backward compatibility)
+    token_no_user = generate_widget_token(
+        business_id=biz_id,
+        secret=TEST_WIDGET_SECRET,
+        is_preview=True,
+    )
+    payload_no_user = verify_widget_token(token_no_user, secret=TEST_WIDGET_SECRET)
+    assert payload_no_user.is_preview is True
+    assert payload_no_user.user_id is None
+    assert payload_no_user.origin is None
+    assert payload_no_user.token_version is None
+
+    # Preview token rejects origin or token_version combinations
+    with pytest.raises(WidgetTokenError, match="Preview widget tokens must not include"):
+        generate_widget_token(
+            business_id=biz_id,
+            secret=TEST_WIDGET_SECRET,
+            is_preview=True,
+            origin="https://example.com",
+        )
+
+    with pytest.raises(WidgetTokenError, match="Preview widget tokens must not include"):
+        generate_widget_token(
+            business_id=biz_id,
+            secret=TEST_WIDGET_SECRET,
+            is_preview=True,
+            token_version=1,
+        )
+
+    # Preview token rejects invalid user_id values
+    with pytest.raises(WidgetTokenError, match="user_id"):
+        generate_widget_token(
+            business_id=biz_id,
+            secret=TEST_WIDGET_SECRET,
+            is_preview=True,
+            user_id="not-a-valid-uuid",  # type: ignore[arg-type]
+        )
+
+    # Non-boolean is_preview rejected
+    with pytest.raises(WidgetTokenError, match="is_preview"):
+        generate_widget_token(
+            business_id=biz_id,
+            secret=TEST_WIDGET_SECRET,
+            is_preview="true",  # type: ignore[arg-type]
+        )
+
+
+def test_verify_widget_token_rejects_invalid_public_and_preview_claims():
+    """Verifies strict rejection of missing, malformed, or cross-mode claims in signed JWTs."""
+    biz_id = str(uuid.uuid4())
+    now = int(datetime.now(timezone.utc).timestamp())
+    valid_header = {"alg": "HS256", "typ": "JWT"}
+
+    def base_public_payload(**overrides):
+        p = {
+            "sub": biz_id,
+            "business_id": biz_id,
+            "type": "widget",
+            "iat": now,
+            "exp": now + 600,
+            "jti": "jti-claim-test",
+            "origin": "https://widget-client.com",
+            "token_version": 1,
+        }
+        p.update(overrides)
+        return p
+
+    # 1. Missing origin on public token
+    p_no_origin = base_public_payload()
+    p_no_origin.pop("origin")
+    with pytest.raises(WidgetTokenError, match="origin"):
+        verify_widget_token(_make_custom_token(valid_header, p_no_origin), secret=TEST_WIDGET_SECRET)
+
+    # 2. Invalid or unnormalized origin on public token
+    for bad_origin in [None, "", "HTTPS://Widget-Client.COM/", "https://widget-client.com/path", "*", 123]:
+        tok = _make_custom_token(valid_header, base_public_payload(origin=bad_origin))
+        with pytest.raises(WidgetTokenError, match="origin"):
+            verify_widget_token(tok, secret=TEST_WIDGET_SECRET)
+
+    # 3. Missing token_version on public token
+    p_no_ver = base_public_payload()
+    p_no_ver.pop("token_version")
+    with pytest.raises(WidgetTokenError, match="token_version"):
+        verify_widget_token(_make_custom_token(valid_header, p_no_ver), secret=TEST_WIDGET_SECRET)
+
+    # 4. Zero, negative, boolean, float, string token_version on public token
+    for bad_ver in [None, 0, -2, True, False, 1.5, "1"]:
+        tok = _make_custom_token(valid_header, base_public_payload(token_version=bad_ver))
+        with pytest.raises(WidgetTokenError, match="token_version"):
+            verify_widget_token(tok, secret=TEST_WIDGET_SECRET)
+
+    # 5. Public token carrying user_id claim rejected
+    tok_pub_user = _make_custom_token(valid_header, base_public_payload(user_id=str(uuid.uuid4())))
+    with pytest.raises(WidgetTokenError, match="user_id"):
+        verify_widget_token(tok_pub_user, secret=TEST_WIDGET_SECRET)
+
+    # 6. Preview token carrying invalid user_id rejected
+    for bad_uid in ["not-a-uuid", "", "   ", 12345]:
+        p_preview = {
+            "sub": biz_id,
+            "business_id": biz_id,
+            "type": "widget",
+            "iat": now,
+            "exp": now + 600,
+            "jti": "jti-preview-bad-uid",
+            "is_preview": True,
+            "user_id": bad_uid,
+        }
+        with pytest.raises(WidgetTokenError, match="user_id"):
+            verify_widget_token(_make_custom_token(valid_header, p_preview), secret=TEST_WIDGET_SECRET)
+
+    # 7. Preview token carrying unexpected origin or token_version rejected
+    p_preview_origin = {
+        "sub": biz_id,
+        "business_id": biz_id,
+        "type": "widget",
+        "iat": now,
+        "exp": now + 600,
+        "jti": "jti-preview-origin",
+        "is_preview": True,
+        "origin": "https://widget-client.com",
+    }
+    with pytest.raises(WidgetTokenError, match="origin"):
+        verify_widget_token(_make_custom_token(valid_header, p_preview_origin), secret=TEST_WIDGET_SECRET)
+
+    p_preview_ver = {
+        "sub": biz_id,
+        "business_id": biz_id,
+        "type": "widget",
+        "iat": now,
+        "exp": now + 600,
+        "jti": "jti-preview-ver",
+        "is_preview": True,
+        "token_version": 1,
+    }
+    with pytest.raises(WidgetTokenError, match="token_version"):
+        verify_widget_token(_make_custom_token(valid_header, p_preview_ver), secret=TEST_WIDGET_SECRET)
+
+
+# =====================================================================
+# 6. Step 7A.2.2: Public vs Preview Widget Token Authorization
+# =====================================================================
+
+
+@pytest.mark.asyncio
+async def test_public_widget_token_version_mismatch_returns_401():
+    """Verifies get_verified_widget_business rejects mismatched token_version with HTTP 401."""
+    from app.repositories.business_repository import business_repository
+
+    async with async_session_factory() as db:
+        biz = Business(
+            name="Versioned Public Biz",
+            slug=f"ver-biz-{uuid.uuid4().hex[:8]}",
+            is_active=True,
+            allowed_origins=["https://widget-client.com"],
+            widget_token_version=2,
+        )
+        db.add(biz)
+        await db.commit()
+        await db.refresh(biz)
+
+        stale_token = generate_widget_token(
+            business_id=biz.id,
+            secret=TEST_WIDGET_SECRET,
+            origin="https://widget-client.com",
+            token_version=1,
+        )
+        stale_payload = verify_widget_token(stale_token, secret=TEST_WIDGET_SECRET)
+
+        req = MagicMock()
+        req.headers = {"Origin": "https://widget-client.com"}
+
+        with pytest.raises(HTTPException) as exc_info:
+            await get_verified_widget_business(request=req, payload=stale_payload, db=db)
+        assert exc_info.value.status_code == 401
+        assert "revoked" in exc_info.value.detail.lower()
+
+        # Manually constructed payload missing token_version also fails closed with 401
+        incomplete_payload = WidgetTokenPayload(
+            business_id=biz.id,
+            issued_at=stale_payload.issued_at,
+            expires_at=stale_payload.expires_at,
+            jti="manual-jti",
+            is_preview=False,
+            origin="https://widget-client.com",
+            token_version=None,
+        )
+        with pytest.raises(HTTPException) as exc_missing:
+            await get_verified_widget_business(request=req, payload=incomplete_payload, db=db)
+        assert exc_missing.value.status_code == 401
+
+        # Rotating public_widget_id increments widget_token_version and revokes v2 tokens too
+        v2_token = generate_widget_token(
+            business_id=biz.id,
+            secret=TEST_WIDGET_SECRET,
+            origin="https://widget-client.com",
+            token_version=2,
+        )
+        v2_payload = verify_widget_token(v2_token, secret=TEST_WIDGET_SECRET)
+
+        rotated_biz = await business_repository.rotate_public_widget_id(db, business_id=biz.id)
+        await db.commit()
+        assert rotated_biz is not None
+        assert rotated_biz.widget_token_version == 3
+
+        with pytest.raises(HTTPException) as exc_rotated:
+            await get_verified_widget_business(request=req, payload=v2_payload, db=db)
+        assert exc_rotated.value.status_code == 401
+
+        # Newly issued token matching current widget_token_version (3) succeeds
+        v3_token = generate_widget_token(
+            business_id=biz.id,
+            secret=TEST_WIDGET_SECRET,
+            origin="HTTPS://WIDGET-CLIENT.COM/",
+            token_version=rotated_biz.widget_token_version,
+        )
+        v3_payload = verify_widget_token(v3_token, secret=TEST_WIDGET_SECRET)
+        req_mixed_case = MagicMock()
+        req_mixed_case.headers = {"Origin": "HTTPS://Widget-Client.com/"}
+
+        authorized_biz = await get_verified_widget_business(
+            request=req_mixed_case, payload=v3_payload, db=db
+        )
+        assert authorized_biz.id == biz.id
+
+
+@pytest.mark.asyncio
+async def test_public_widget_missing_invalid_or_referer_origin_rejected_403():
+    """Verifies public tokens never fall back to Referer and reject missing/invalid Origin with 403."""
+    async with async_session_factory() as db:
+        biz = Business(
+            name="Strict Origin Biz",
+            slug=f"strict-orig-{uuid.uuid4().hex[:8]}",
+            is_active=True,
+            allowed_origins=["https://widget-client.com"],
+        )
+        db.add(biz)
+        await db.commit()
+        await db.refresh(biz)
+
+        token = generate_widget_token(
+            business_id=biz.id,
+            secret=TEST_WIDGET_SECRET,
+            origin="https://widget-client.com",
+            token_version=biz.widget_token_version,
+        )
+        payload = verify_widget_token(token, secret=TEST_WIDGET_SECRET)
+
+        # 1. Missing Origin even with valid Referer MUST return 403 (no Referer fallback)
+        req_referer_only = MagicMock()
+        req_referer_only.headers = {"Referer": "https://widget-client.com/embed"}
+        with pytest.raises(HTTPException) as exc_ref:
+            await get_verified_widget_business(request=req_referer_only, payload=payload, db=db)
+        assert exc_ref.value.status_code == 403
+        assert "origin" in exc_ref.value.detail.lower()
+
+        # 2. Invalid / wildcard / path origins rejected with 403
+        for bad_origin in ["", "   ", "*", "null", "https://widget-client.com/path", "javascript:alert(1)"]:
+            req_bad = MagicMock()
+            req_bad.headers = {"Origin": bad_origin}
+            with pytest.raises(HTTPException) as exc_bad:
+                await get_verified_widget_business(request=req_bad, payload=payload, db=db)
+            assert exc_bad.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_public_widget_token_origin_mismatch_and_allowed_origin_removal():
+    """Verifies HTTP 403 when request Origin mismatches token origin or is removed from allowed_origins."""
+    from app.repositories.business_repository import business_repository
+
+    async with async_session_factory() as db:
+        biz = Business(
+            name="Dual Origin Biz",
+            slug=f"dual-orig-{uuid.uuid4().hex[:8]}",
+            is_active=True,
+            allowed_origins=["https://site-a.com", "https://site-b.com"],
+        )
+        db.add(biz)
+        await db.commit()
+        await db.refresh(biz)
+
+        # Token issued specifically for https://site-a.com
+        token_a = generate_widget_token(
+            business_id=biz.id,
+            secret=TEST_WIDGET_SECRET,
+            origin="https://site-a.com",
+            token_version=biz.widget_token_version,
+        )
+        payload_a = verify_widget_token(token_a, secret=TEST_WIDGET_SECRET)
+
+        # 1. Presenting token_a from https://site-b.com MUST be rejected with 403
+        #    even though https://site-b.com is in business.allowed_origins!
+        req_site_b = MagicMock()
+        req_site_b.headers = {"Origin": "https://site-b.com"}
+        with pytest.raises(HTTPException) as exc_mismatch:
+            await get_verified_widget_business(request=req_site_b, payload=payload_a, db=db)
+        assert exc_mismatch.value.status_code == 403
+
+        # 2. Presenting token_a from matching https://site-a.com succeeds initially
+        req_site_a = MagicMock()
+        req_site_a.headers = {"Origin": "https://site-a.com"}
+        ok_biz = await get_verified_widget_business(request=req_site_a, payload=payload_a, db=db)
+        assert ok_biz.id == biz.id
+
+        # 3. Removing https://site-a.com from allowed_origins immediately blocks token_a (403)
+        await business_repository.update_allowed_origins(
+            db, business_id=biz.id, allowed_origins=["https://site-b.com"]
+        )
+        await db.commit()
+
+        with pytest.raises(HTTPException) as exc_removed:
+            await get_verified_widget_business(request=req_site_a, payload=payload_a, db=db)
+        assert exc_removed.value.status_code == 403
+        assert "Origin is not authorized for this business" in exc_removed.value.detail
+
+
+@pytest.mark.asyncio
+async def test_preview_widget_token_unaffected_by_public_rotation_or_public_origins():
+    """Verifies preview tokens bypass token_version and public allowed_origins while keeping dashboard origin check."""
+    from app.repositories.business_repository import business_repository
+
+    async with async_session_factory() as db:
+        biz = Business(
+            name="Preview Safe Biz",
+            slug=f"prev-safe-{uuid.uuid4().hex[:8]}",
+            is_active=True,
+            allowed_origins=[],  # Empty public allowed_origins must not block dashboard preview
+            widget_token_version=1,
+        )
+        db.add(biz)
+        await db.commit()
+        await db.refresh(biz)
+
+        owner_id = uuid.uuid4()
+        preview_token = generate_widget_token(
+            business_id=biz.id,
+            secret=TEST_WIDGET_SECRET,
+            is_preview=True,
+            user_id=owner_id,
+        )
+        preview_payload = verify_widget_token(preview_token, secret=TEST_WIDGET_SECRET)
+        assert preview_payload.token_version is None
+
+        # Rotate public_widget_id & bump widget_token_version
+        rotated = await business_repository.rotate_public_widget_id(db, business_id=biz.id)
+        await db.commit()
+        assert rotated is not None and rotated.widget_token_version == 2
+
+        # Dashboard preview origin still succeeds
+        req_dashboard = MagicMock()
+        req_dashboard.headers = {"Origin": "http://localhost:3000"}
+        authorized_biz = await get_verified_widget_business(
+            request=req_dashboard, payload=preview_payload, db=db
+        )
+        assert authorized_biz.id == biz.id
+
+        # Untrusted external origin still fails 403 for preview token
+        req_evil = MagicMock()
+        req_evil.headers = {"Origin": "https://untrusted-origin.example"}
+        with pytest.raises(HTTPException) as exc_preview:
+            await get_verified_widget_business(request=req_evil, payload=preview_payload, db=db)
+        assert exc_preview.value.status_code == 403
+
+
+def test_verified_widget_context_user_id_policy():
+    """VerifiedWidgetContext returns user_id strictly for preview payloads and None for public payloads."""
+    from app.api.dependencies.widget import VerifiedWidgetContext
+
+    biz = Business(name="Ctx Biz", slug="ctx-biz", allowed_origins=["https://example.com"])
+    now = datetime.now(timezone.utc)
+    uid = uuid.uuid4()
+
+    preview_ctx = VerifiedWidgetContext(
+        business=biz,
+        payload=WidgetTokenPayload(
+            business_id=uuid.uuid4(),
+            issued_at=now,
+            expires_at=now + timedelta(minutes=15),
+            jti="jti-prev",
+            is_preview=True,
+            user_id=uid,
+        ),
+    )
+    assert preview_ctx.verified_user_id == uid
+
+    # Defense-in-depth: even if a public payload had user_id populated synthetically, context returns None
+    public_ctx = VerifiedWidgetContext(
+        business=biz,
+        payload=WidgetTokenPayload(
+            business_id=uuid.uuid4(),
+            issued_at=now,
+            expires_at=now + timedelta(minutes=15),
+            jti="jti-pub",
+            is_preview=False,
+            origin="https://example.com",
+            token_version=1,
+            user_id=uid,
+        ),
+    )
+    assert public_ctx.verified_user_id is None
+
+
+@pytest.mark.asyncio
+async def test_get_verified_widget_business_enforces_production_origin_policy(monkeypatch):
+    """get_verified_widget_business rejects stale localhost HTTP origins in production while isolating tenants."""
+    app_settings = get_settings()
+
+    async with async_session_factory() as db:
+        biz_a = Business(
+            name="Policy Biz A",
+            slug=f"policy-a-{uuid.uuid4().hex[:8]}",
+            is_active=True,
+            allowed_origins=["http://127.0.0.1:4100", "https://biz-a.example.com"],
+        )
+        biz_b = Business(
+            name="Policy Biz B",
+            slug=f"policy-b-{uuid.uuid4().hex[:8]}",
+            is_active=True,
+            allowed_origins=["https://biz-b.example.com"],
+        )
+        db.add_all([biz_a, biz_b])
+        await db.commit()
+        await db.refresh(biz_a)
+        await db.refresh(biz_b)
+
+        http_token_a = generate_widget_token(
+            business_id=biz_a.id,
+            secret=TEST_WIDGET_SECRET,
+            origin="http://127.0.0.1:4100",
+            token_version=biz_a.widget_token_version,
+        )
+        http_payload_a = verify_widget_token(http_token_a, secret=TEST_WIDGET_SECRET)
+
+        https_token_a = generate_widget_token(
+            business_id=biz_a.id,
+            secret=TEST_WIDGET_SECRET,
+            origin="https://biz-a.example.com",
+            token_version=biz_a.widget_token_version,
+        )
+        https_payload_a = verify_widget_token(https_token_a, secret=TEST_WIDGET_SECRET)
+
+        https_token_b = generate_widget_token(
+            business_id=biz_b.id,
+            secret=TEST_WIDGET_SECRET,
+            origin="https://biz-b.example.com",
+            token_version=biz_b.widget_token_version,
+        )
+        https_payload_b = verify_widget_token(https_token_b, secret=TEST_WIDGET_SECRET)
+
+        req_http_a = MagicMock()
+        req_http_a.headers = {"Origin": "http://127.0.0.1:4100"}
+
+        req_https_a = MagicMock()
+        req_https_a.headers = {"Origin": "https://biz-a.example.com"}
+
+        req_https_b = MagicMock()
+        req_https_b.headers = {"Origin": "https://biz-b.example.com"}
+
+        # 1. Development permits localhost HTTP origin for business A
+        monkeypatch.setattr(app_settings, "ENVIRONMENT", "development")
+        verified_dev = await get_verified_widget_business(
+            request=req_http_a, payload=http_payload_a, db=db
+        )
+        assert verified_dev.id == biz_a.id
+
+        # 2. Production rejects stale localhost HTTP origin even if present in allowed_origins and JWT claim
+        monkeypatch.setattr(app_settings, "ENVIRONMENT", "production")
+        with pytest.raises(HTTPException) as exc_prod_http:
+            await get_verified_widget_business(
+                request=req_http_a, payload=http_payload_a, db=db
+            )
+        assert exc_prod_http.value.status_code == 403
+
+        # 3. Approved HTTPS origins continue working cleanly for business A and business B
+        verified_prod_a = await get_verified_widget_business(
+            request=req_https_a, payload=https_payload_a, db=db
+        )
+        assert verified_prod_a.id == biz_a.id
+
+        verified_prod_b = await get_verified_widget_business(
+            request=req_https_b, payload=https_payload_b, db=db
+        )
+        assert verified_prod_b.id == biz_b.id

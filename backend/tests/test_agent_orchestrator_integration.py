@@ -91,7 +91,12 @@ async def create_business_with_owner() -> Tuple[Business, str]:
         await db.commit()
         await db.refresh(biz)
 
-    token = generate_widget_token(business_id=biz.id, secret=TEST_WIDGET_SECRET)
+    token = generate_widget_token(
+        business_id=biz.id,
+        secret=TEST_WIDGET_SECRET,
+        origin="http://localhost:3000",
+        token_version=biz.widget_token_version,
+    )
     return biz, token
 
 

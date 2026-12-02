@@ -1,6 +1,8 @@
 """Widget authentication and origin verification dependencies for public chat endpoints."""
 
+from dataclasses import dataclass
 from typing import Optional
+import uuid
 from fastapi import Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -12,6 +14,7 @@ from app.core.widget_auth import (
     WidgetTokenInvalidSignatureError,
     WidgetTokenPayload,
     normalize_origin,
+    validate_public_origin_policy,
     verify_widget_token,
 )
 from app.models.business import Business
@@ -148,6 +151,16 @@ def verify_business_origin(
             )
 
 
+def _extract_raw_origin_header(request: Request) -> Optional[str]:
+    """Extracts the raw Origin header without falling back to Referer."""
+    raw_origin = request.headers.get("Origin")
+    if raw_origin is None and hasattr(request.headers, "items"):
+        for header_name, header_value in request.headers.items():
+            if isinstance(header_name, str) and header_name.lower() == "origin":
+                return header_value
+    return raw_origin
+
+
 async def get_verified_widget_business(
     request: Request,
     payload: WidgetTokenPayload = Depends(get_verified_widget_payload),
@@ -158,7 +171,13 @@ async def get_verified_widget_business(
     Security guarantees:
     - Resolves business strictly from the verified token's business_id claim.
     - Verifies the business exists and is active.
-    - Enforces origin validation against the business's allowed_origins (or trusted dashboard origins if preview).
+    - For public tokens (is_preview=False):
+      - Enforces payload.token_version == business.widget_token_version (HTTP 401 on mismatch).
+      - Normalizes incoming Origin strictly (no Referer fallback) and requires exact match
+        against payload.origin (HTTP 403 on mismatch or missing/invalid Origin).
+      - Verifies the origin remains in business.allowed_origins (HTTP 403 if removed/disallowed).
+    - For preview tokens (is_preview=True):
+      - Preserves trusted dashboard-origin validation without checking token_version or allowed_origins.
     - Never trusts an unverified client-supplied business ID.
     """
     business = await business_repository.get_by_id(
@@ -172,7 +191,76 @@ async def get_verified_widget_business(
             detail="Business not found or inactive.",
         )
 
-    candidate_origin = get_widget_origin(request)
-    verify_business_origin(candidate_origin, business, is_preview=payload.is_preview)
+    if payload.is_preview:
+        candidate_origin = get_widget_origin(request)
+        verify_business_origin(candidate_origin, business, is_preview=True)
+        return business
+
+    # Public widget token authorization: fail closed on missing/invalid/revoked version
+    if (
+        payload.token_version is None
+        or type(payload.token_version) is not int
+        or payload.token_version < 1
+        or payload.token_version != business.widget_token_version
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Widget token has been revoked or is no longer valid.",
+            headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+        )
+
+    # Normalize incoming Origin directly (never fall back to Referer) and enforce environment origin policy
+    raw_origin = _extract_raw_origin_header(request)
+    normalized_request_origin = normalize_origin(raw_origin)
+    if not normalized_request_origin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Missing or invalid request origin header.",
+        )
+
+    policy_request_origin = validate_public_origin_policy(normalized_request_origin)
+    if not policy_request_origin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Origin is not authorized for this business or widget token.",
+        )
+
+    # Enforce exact match between incoming policy-validated Origin and signed JWT origin claim
+    normalized_token_origin = validate_public_origin_policy(payload.origin)
+    if (
+        not normalized_token_origin
+        or payload.origin != normalized_token_origin
+        or policy_request_origin != normalized_token_origin
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Origin is not authorized for this business or widget token.",
+        )
+
+    # Confirm origin remains explicitly permitted in the business's current allowed_origins
+    verify_business_origin(policy_request_origin, business, is_preview=False)
 
     return business
+
+
+@dataclass(frozen=True)
+class VerifiedWidgetContext:
+    """Verified business tenant and JWT claims derived from a single widget request."""
+
+    business: Business
+    payload: WidgetTokenPayload
+
+    @property
+    def verified_user_id(self) -> Optional[uuid.UUID]:
+        """Returns the signed preview user_id strictly for preview tokens; always None for public tokens."""
+        if self.payload.is_preview:
+            return self.payload.user_id
+        return None
+
+
+async def get_verified_widget_context(
+    business: Business = Depends(get_verified_widget_business),
+    payload: WidgetTokenPayload = Depends(get_verified_widget_payload),
+) -> VerifiedWidgetContext:
+    """Resolves verified Business and WidgetTokenPayload using FastAPI per-request dependency caching."""
+    return VerifiedWidgetContext(business=business, payload=payload)

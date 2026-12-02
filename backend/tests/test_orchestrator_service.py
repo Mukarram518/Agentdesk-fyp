@@ -1148,7 +1148,7 @@ async def test_tool_execution_trusted_context_construction_and_isolation():
         business_id=b_id,
         channel=ChannelType.WHATSAPP,
         message="Hello",
-        metadata={"user_id": str(user_id)},
+        user_id=user_id,
     )
 
     await orchestrator.handle_turn(db=mock_db, turn_input=turn_input)
@@ -2013,4 +2013,88 @@ async def test_message_history_integrity_after_mixed_rejections():
     assert "Duplicate tool call ID detected in response" in tool_msgs[1].content
     assert "Malformed JSON arguments" in tool_msgs[2].content
     assert "not authorized for this agent" in tool_msgs[3].content
+
+
+@pytest.mark.asyncio
+async def test_agent_turn_input_user_id_promotion_ignores_metadata_override():
+    """Verifies AgentTurnInput.user_id defaults to None, accepts UUID, and metadata cannot set/override it."""
+    from pydantic import ValidationError
+
+    b_id = uuid.uuid4()
+    legitimate_user_id = uuid.uuid4()
+    attacker_user_id = uuid.uuid4()
+
+    # 1. Default user_id is None; invalid user_id fails validation
+    default_input = AgentTurnInput(business_id=b_id, channel=ChannelType.WEB, message="Hi")
+    assert default_input.user_id is None
+
+    typed_input = AgentTurnInput(
+        business_id=b_id,
+        channel=ChannelType.WEB,
+        message="Hi",
+        user_id=legitimate_user_id,
+    )
+    assert typed_input.user_id == legitimate_user_id
+
+    with pytest.raises(ValidationError):
+        AgentTurnInput(
+            business_id=b_id,
+            channel=ChannelType.WEB,
+            message="Hi",
+            user_id="not-a-uuid",  # type: ignore[arg-type]
+        )
+
+    mock_db = MagicMock()
+    mock_ks = MagicMock(search_knowledge=AsyncMock(return_value=[]))
+    mock_br = MagicMock(get_by_id=AsyncMock(return_value=None))
+    context_builder = ContextBuilder(knowledge_service=mock_ks, business_repo=mock_br)
+
+    # 2. When turn_input.user_id is None, metadata["user_id"] cannot inject an identity
+    capturing_tool_anon = _ContextCapturingTool()
+    registry_anon = ToolRegistry()
+    registry_anon.register(capturing_tool_anon)
+    call1 = ToolCall(id="call_meta_1", function=ToolCallFunction(name="search_knowledge", arguments="{}"))
+    llm1 = MockLLMProvider(
+        responses=[
+            LLMResponse(content=None, tool_calls=[call1], finish_reason="tool_calls"),
+            "Done 1.",
+        ]
+    )
+    orch1 = AIOrchestrator(llm_provider=llm1, context_builder=context_builder, tool_registry=registry_anon)
+    await orch1.handle_turn(
+        db=mock_db,
+        turn_input=AgentTurnInput(
+            business_id=b_id,
+            channel=ChannelType.WEB,
+            message="Hello",
+            metadata={"user_id": str(attacker_user_id)},
+        ),
+    )
+    assert capturing_tool_anon.captured_context is not None
+    assert capturing_tool_anon.captured_context.user_id is None
+
+    # 3. When turn_input.user_id is set, metadata["user_id"] cannot override it
+    capturing_tool_auth = _ContextCapturingTool()
+    registry_auth = ToolRegistry()
+    registry_auth.register(capturing_tool_auth)
+    call2 = ToolCall(id="call_meta_2", function=ToolCallFunction(name="search_knowledge", arguments="{}"))
+    llm2 = MockLLMProvider(
+        responses=[
+            LLMResponse(content=None, tool_calls=[call2], finish_reason="tool_calls"),
+            "Done 2.",
+        ]
+    )
+    orch2 = AIOrchestrator(llm_provider=llm2, context_builder=context_builder, tool_registry=registry_auth)
+    await orch2.handle_turn(
+        db=mock_db,
+        turn_input=AgentTurnInput(
+            business_id=b_id,
+            channel=ChannelType.WEB,
+            message="Hello",
+            user_id=legitimate_user_id,
+            metadata={"user_id": str(attacker_user_id), "extra_flag": "preserved"},
+        ),
+    )
+    assert capturing_tool_auth.captured_context is not None
+    assert capturing_tool_auth.captured_context.user_id == legitimate_user_id
 

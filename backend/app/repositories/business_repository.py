@@ -2,7 +2,7 @@
 
 import uuid
 from typing import List, Optional
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.business import Business
@@ -83,6 +83,70 @@ class BusinessRepository:
         """Retrieves the first/primary business for a user if one exists."""
         businesses = await self.get_businesses_for_user(db, user_id, only_active=only_active)
         return businesses[0] if businesses else None
+
+    async def get_by_public_widget_id(
+        self,
+        db: AsyncSession,
+        public_widget_id: uuid.UUID,
+        only_active: bool = True,
+    ) -> Optional[Business]:
+        """Fetches a business by its non-secret public widget identifier."""
+        stmt = select(Business).where(Business.public_widget_id == public_widget_id)
+        if only_active:
+            stmt = stmt.where(Business.is_active == True)  # noqa: E712
+        result = await db.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def update_allowed_origins(
+        self,
+        db: AsyncSession,
+        business_id: uuid.UUID,
+        allowed_origins: List[str],
+    ) -> Optional[Business]:
+        """Updates a business's normalized allowed_origins list within the active transaction."""
+        business = await self.get_by_id(db, business_id=business_id, only_active=True)
+        if business is None:
+            return None
+
+        business.allowed_origins = list(allowed_origins)
+        await db.flush()
+        await db.refresh(business)
+        return business
+
+    async def rotate_public_widget_id(
+        self,
+        db: AsyncSession,
+        business_id: uuid.UUID,
+        new_public_widget_id: Optional[uuid.UUID] = None,
+    ) -> Optional[Business]:
+        """Atomically rotates public_widget_id and increments widget_token_version."""
+        new_id = new_public_widget_id or uuid.uuid4()
+        stmt = (
+            update(Business)
+            .where(
+                Business.id == business_id,
+                Business.is_active == True,  # noqa: E712
+            )
+            .values(
+                public_widget_id=new_id,
+                widget_token_version=Business.widget_token_version + 1,
+                updated_at=func.now(),
+            )
+            .returning(Business.id)
+        )
+        res = await db.execute(stmt)
+        updated_id = res.scalar_one_or_none()
+        if updated_id is None:
+            return None
+
+        await db.flush()
+        refreshed_stmt = (
+            select(Business)
+            .where(Business.id == business_id)
+            .execution_options(populate_existing=True)
+        )
+        refreshed = await db.execute(refreshed_stmt)
+        return refreshed.scalar_one_or_none()
 
 
 business_repository = BusinessRepository()
