@@ -7,6 +7,7 @@ from app.api.v1.business import router as business_router
 from app.api.v1.knowledge import router as knowledge_router
 from app.api.v1.agents import router as agents_router
 from app.api.routes.chat import router as chat_router
+from app.api.routes.internal_widget import router as internal_widget_router
 
 api_v1_router = APIRouter()
 
@@ -27,4 +28,11 @@ api_v1_router.include_router(agents_router, prefix="/agents", tags=["Agents"])
 
 # Mount web chat routes under v1 (/api/v1/chat)
 api_v1_router.include_router(chat_router, prefix="/chat", tags=["Chat"])
+
+# Mount internal server-to-server widget config routes under v1 (/api/v1/internal/widget)
+api_v1_router.include_router(
+    internal_widget_router,
+    prefix="/internal/widget",
+    include_in_schema=False,
+)
 

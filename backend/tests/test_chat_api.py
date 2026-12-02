@@ -99,7 +99,12 @@ def get_auth_headers(
     use_bearer: bool = False,
 ) -> Dict[str, str]:
     """Generates valid widget authentication headers."""
-    token = generate_widget_token(business_id=business_id, secret=secret)
+    token = generate_widget_token(
+        business_id=business_id,
+        secret=secret,
+        origin=origin,
+        token_version=1,
+    )
     if use_bearer:
         return {
             "Authorization": f"Bearer {token}",
@@ -222,7 +227,12 @@ async def test_invalid_widget_token(async_client: AsyncClient):
 async def test_token_supplied_in_query_parameter_rejected(async_client: AsyncClient):
     """Verifies that widget tokens sent via query parameters are strictly rejected with 401."""
     biz = await create_test_business()
-    valid_token = generate_widget_token(business_id=biz.id, secret=TEST_WIDGET_SECRET)
+    valid_token = generate_widget_token(
+        business_id=biz.id,
+        secret=TEST_WIDGET_SECRET,
+        origin="https://client.example.com",
+        token_version=1,
+    )
 
     payload = {
         "message": "Hello query token",
@@ -246,7 +256,12 @@ async def test_token_supplied_in_query_parameter_rejected(async_client: AsyncCli
 async def test_missing_origin_header(async_client: AsyncClient):
     """Verifies that POST chat requests without Origin header return 403 even if Referer is present."""
     biz = await create_test_business()
-    token = generate_widget_token(business_id=biz.id, secret=TEST_WIDGET_SECRET)
+    token = generate_widget_token(
+        business_id=biz.id,
+        secret=TEST_WIDGET_SECRET,
+        origin="https://client.example.com",
+        token_version=1,
+    )
 
     payload = {
         "message": "Origin check",
@@ -271,7 +286,12 @@ async def test_missing_origin_header(async_client: AsyncClient):
 async def test_disallowed_origin_header(async_client: AsyncClient):
     """Verifies that requests from unauthorized origins return HTTP 403."""
     biz = await create_test_business(allowed_origin="https://authorized.example.com")
-    token = generate_widget_token(business_id=biz.id, secret=TEST_WIDGET_SECRET)
+    token = generate_widget_token(
+        business_id=biz.id,
+        secret=TEST_WIDGET_SECRET,
+        origin="https://authorized.example.com",
+        token_version=1,
+    )
 
     payload = {
         "message": "Testing origin security",
@@ -551,7 +571,10 @@ async def test_existing_api_routes_remain_functional(async_client: AsyncClient):
 # =====================================================================
 
 @pytest.mark.asyncio
-async def test_high_concurrency_twenty_simultaneous_duplicate_requests(async_client: AsyncClient):
+async def test_high_concurrency_twenty_simultaneous_duplicate_requests(
+    async_client: AsyncClient,
+    monkeypatch,
+):
     """Verifies that 20 simultaneous duplicate requests with identical (business_id, request_id):
     1. Are safely serialized by the distributed lock.
     2. Exactly 1 AI orchestration turn occurs.
@@ -560,6 +583,10 @@ async def test_high_concurrency_twenty_simultaneous_duplicate_requests(async_cli
     5. All 20 responses return identical conversation_id and message.id.
     6. Zero database constraint violations, deadlocks, or duplicate rows.
     """
+    # Allow 20 concurrent workers past the HTTP burst gate to exercise lock/DB idempotency contention
+    monkeypatch.setattr(settings, "CHAT_RATE_LIMIT_IP_BURST", 25)
+    monkeypatch.setattr(settings, "CHAT_RATE_LIMIT_IP_SUSTAINED", 25)
+
     biz = await create_test_business(name="20-Worker Concurrency Biz")
     headers = get_auth_headers(biz.id)
     req_id = uuid.uuid4()
@@ -622,3 +649,227 @@ async def test_high_concurrency_twenty_simultaneous_duplicate_requests(async_cli
         assert len(user_msgs) == 1
         assert len(asst_msgs) == 1
         assert asst_msgs[0].reply_to_id == user_msgs[0].id
+
+
+# =====================================================================
+# 17. Step 7A.2.2: Public Token Revocation, Origin Binding & Isolation
+# =====================================================================
+
+
+@pytest.mark.asyncio
+async def test_public_chat_revoked_after_widget_rotation_401_and_new_version_works(
+    async_client: AsyncClient,
+):
+    """Rotating public_widget_id invalidates old public tokens (401); new version succeeds (200)."""
+    from app.repositories.business_repository import business_repository
+
+    biz = await create_test_business(name="Rotation Chat Biz")
+    old_headers = get_auth_headers(biz.id, origin="https://client.example.com")
+
+    # Old token works at v1
+    res_ok = await async_client.post(
+        "/api/v1/chat/messages",
+        json={"message": "Before rotation", "request_id": str(uuid.uuid4())},
+        headers=old_headers,
+    )
+    assert res_ok.status_code == 200
+
+    # Rotate public_widget_id (increments widget_token_version -> 2)
+    async with async_session_factory() as db:
+        rotated = await business_repository.rotate_public_widget_id(db, business_id=biz.id)
+        await db.commit()
+        assert rotated is not None and rotated.widget_token_version == 2
+
+    # Old v1 token now fails with 401
+    res_revoked = await async_client.post(
+        "/api/v1/chat/messages",
+        json={"message": "After rotation with old token", "request_id": str(uuid.uuid4())},
+        headers=old_headers,
+    )
+    assert res_revoked.status_code == 401
+
+    # Fresh v2 token succeeds with 200
+    new_token = generate_widget_token(
+        business_id=biz.id,
+        secret=TEST_WIDGET_SECRET,
+        origin="https://client.example.com",
+        token_version=2,
+    )
+    res_new = await async_client.post(
+        "/api/v1/chat/messages",
+        json={"message": "After rotation with v2 token", "request_id": str(uuid.uuid4())},
+        headers={"X-Widget-Token": new_token, "Origin": "https://client.example.com"},
+    )
+    assert res_new.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_public_chat_token_origin_mismatch_and_removed_origin_403(
+    async_client: AsyncClient,
+):
+    """Token bound to origin A is rejected on origin B (403) and after origin A removal (403)."""
+    from app.repositories.business_repository import business_repository
+
+    async with async_session_factory() as db:
+        biz = Business(
+            name="Origin Binding Chat Biz",
+            slug=f"orig-chat-{uuid.uuid4().hex[:8]}",
+            is_active=True,
+            allowed_origins=["https://site-a.example.com", "https://site-b.example.com"],
+        )
+        db.add(biz)
+        await db.commit()
+        await db.refresh(biz)
+
+    token_a = generate_widget_token(
+        business_id=biz.id,
+        secret=TEST_WIDGET_SECRET,
+        origin="https://site-a.example.com",
+        token_version=1,
+    )
+
+    # 1. Origin B is in allowed_origins, but does not match token_a's origin -> 403
+    res_mismatch = await async_client.post(
+        "/api/v1/chat/messages",
+        json={"message": "Wrong origin for token", "request_id": str(uuid.uuid4())},
+        headers={"X-Widget-Token": token_a, "Origin": "https://site-b.example.com"},
+    )
+    assert res_mismatch.status_code == 403
+
+    # 2. Remove site-a.example.com -> token_a with matching Origin site-a now rejected -> 403
+    async with async_session_factory() as db:
+        await business_repository.update_allowed_origins(
+            db, business_id=biz.id, allowed_origins=["https://site-b.example.com"]
+        )
+        await db.commit()
+
+    res_removed = await async_client.post(
+        "/api/v1/chat/messages",
+        json={"message": "Removed origin", "request_id": str(uuid.uuid4())},
+        headers={"X-Widget-Token": token_a, "Origin": "https://site-a.example.com"},
+    )
+    assert res_removed.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_public_chat_cannot_override_verified_business_identity_with_other_tenant(
+    async_client: AsyncClient,
+):
+    """Payload business_id targeting another business is rejected and cannot redirect tenant scope."""
+    biz_a = await create_test_business(name="Identity Source Biz")
+    biz_b = await create_test_business(name="Identity Target Biz")
+    headers_a = get_auth_headers(biz_a.id)
+
+    res = await async_client.post(
+        "/api/v1/chat/messages",
+        json={
+            "message": "Attempt tenant override",
+            "request_id": str(uuid.uuid4()),
+            "business_id": str(biz_b.id),
+        },
+        headers=headers_a,
+    )
+    assert res.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_public_chat_expired_and_invalid_signature_rejected_401(
+    async_client: AsyncClient,
+):
+    """Expired and tampered public tokens continue returning HTTP 401."""
+    from datetime import timedelta
+
+    biz = await create_test_business(name="Expiry Check Biz")
+    expired_token = generate_widget_token(
+        business_id=biz.id,
+        secret=TEST_WIDGET_SECRET,
+        expire_minutes=5,
+        issued_at=datetime.now(timezone.utc) - timedelta(minutes=20),
+        origin="https://client.example.com",
+        token_version=1,
+    )
+    res_exp = await async_client.post(
+        "/api/v1/chat/messages",
+        json={"message": "Expired turn", "request_id": str(uuid.uuid4())},
+        headers={"X-Widget-Token": expired_token, "Origin": "https://client.example.com"},
+    )
+    assert res_exp.status_code == 401
+
+    bad_sig_token = generate_widget_token(
+        business_id=biz.id,
+        secret="different-wrong-signing-secret-at-least-32-chars!",
+        origin="https://client.example.com",
+        token_version=1,
+    )
+    res_sig = await async_client.post(
+        "/api/v1/chat/messages",
+        json={"message": "Bad signature turn", "request_id": str(uuid.uuid4())},
+        headers={"X-Widget-Token": bad_sig_token, "Origin": "https://client.example.com"},
+    )
+    assert res_sig.status_code == 401
+
+
+@pytest.mark.asyncio
+async def test_public_widget_turn_always_anonymous_even_with_session_cookie_and_blocks_injection(
+    async_client: AsyncClient,
+):
+    """Public widget turns always pass user_id=None even with session cookie and reject JSON/metadata user_id."""
+    biz = await create_test_business(name="Anonymous Public Biz")
+    headers = get_auth_headers(biz.id)
+
+    # Register and log in a real user so we can send a valid browser session cookie
+    email = f"cookie-user-{uuid.uuid4().hex[:8]}@example.com"
+    password = "StrongPassword123!"
+    reg_res = await async_client.post(
+        "/api/v1/auth/register",
+        json={"email": email, "password": password, "full_name": "Cookie User"},
+    )
+    assert reg_res.status_code == 201
+    login_res = await async_client.post(
+        "/api/v1/auth/login",
+        json={"email": email, "password": password},
+    )
+    assert login_res.status_code == 200
+    raw_session_cookie = login_res.cookies[settings.SESSION_COOKIE_NAME]
+    async_client.cookies.clear()
+
+    headers_with_cookie = {
+        **headers,
+        "Cookie": f"{settings.SESSION_COOKIE_NAME}={raw_session_cookie}",
+    }
+
+    with patch.object(
+        chat_service.orchestrator,
+        "handle_turn",
+        wraps=chat_service.orchestrator.handle_turn,
+    ) as spy_handle_turn:
+        res_public = await async_client.post(
+            "/api/v1/chat/messages",
+            json={"message": "Anonymous question", "request_id": str(uuid.uuid4())},
+            headers=headers_with_cookie,
+        )
+        assert res_public.status_code == 200
+        assert spy_handle_turn.call_args.kwargs["turn_input"].user_id is None
+
+    # Public requests cannot inject user_id or metadata via JSON body (422)
+    res_inject_uid = await async_client.post(
+        "/api/v1/chat/messages",
+        json={
+            "message": "Inject uid",
+            "request_id": str(uuid.uuid4()),
+            "user_id": str(uuid.uuid4()),
+        },
+        headers=headers,
+    )
+    assert res_inject_uid.status_code == 422
+
+    res_inject_meta = await async_client.post(
+        "/api/v1/chat/messages",
+        json={
+            "message": "Inject metadata",
+            "request_id": str(uuid.uuid4()),
+            "metadata": {"user_id": str(uuid.uuid4())},
+        },
+        headers=headers,
+    )
+    assert res_inject_meta.status_code == 422

@@ -12,13 +12,14 @@ Coordinates the end-to-end multi-agent chat turn:
 """
 
 import asyncio
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import logging
-from typing import Optional
+from typing import List, Optional
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.distributed_lock import (
     DistributedLock,
     LeaseLostError,
@@ -29,6 +30,11 @@ from app.core.exceptions import (
     AgentDeskException,
     ChatDisabledError,
     ServiceUnavailableError,
+)
+from app.core.widget_auth import (
+    generate_widget_token,
+    normalize_origin,
+    validate_public_origin_policy,
 )
 from app.models.business import Business
 from app.models.conversation import Conversation
@@ -41,6 +47,10 @@ from app.orchestrator.schemas import (
 )
 from app.orchestrator.service import AIOrchestrator
 from app.providers.llm.schemas import ChatMessage, MessageRole as LLMMessageRole
+from app.repositories.business_repository import (
+    BusinessRepository,
+    business_repository,
+)
 from app.repositories.conversation_repository import (
     ConversationRepository,
     conversation_repository,
@@ -53,6 +63,8 @@ from app.schemas.chat import (
     ChatMessageItem,
     ChatMessageRequest,
     ChatMessageResponse,
+    PublicWidgetEmbedConfigResponse,
+    PublicWidgetSessionResponse,
 )
 from app.services.agent_config_service import (
     AgentConfigService,
@@ -94,6 +106,20 @@ class ConversationNotFoundError(ChatServiceError):
         super().__init__(message=message, status_code=404)
 
 
+class WidgetBusinessNotFoundError(ChatServiceError):
+    """Raised when a public widget identifier does not match an active business."""
+
+    def __init__(self, message: str = "Widget not found or inactive."):
+        super().__init__(message=message, status_code=404)
+
+
+class WidgetOriginNotAllowedError(ChatServiceError):
+    """Raised when a public widget session request comes from an unauthorized origin."""
+
+    def __init__(self, message: str = "Origin is not authorized for this business."):
+        super().__init__(message=message, status_code=403)
+
+
 # =====================================================================
 # ChatService Implementation
 # =====================================================================
@@ -110,15 +136,138 @@ class ChatService:
         lock_acquire_timeout: float = 10.0,
         lock_ttl_seconds: int = 30,
         lock_heartbeat_interval: float = 10.0,
+        business_repo: BusinessRepository = business_repository,
     ) -> None:
         """Initializes the ChatService with repository, orchestrator, config, and lock parameters."""
         self.conversation_repo = conversation_repo
         self.message_repo = message_repo
+        self.business_repo = business_repo
         self._orchestrator = orchestrator
         self.agent_config_service = agent_config_service or default_agent_config_service
         self.lock_acquire_timeout = lock_acquire_timeout
         self.lock_ttl_seconds = lock_ttl_seconds
         self.lock_heartbeat_interval = lock_heartbeat_interval
+
+    async def create_public_widget_session(
+        self,
+        db: AsyncSession,
+        public_widget_id: uuid.UUID,
+        origin: str,
+    ) -> PublicWidgetSessionResponse:
+        """Exchanges a non-secret public_widget_id and verified Origin for a public widget JWT.
+
+        Security guarantees:
+        - Resolves active business strictly from BusinessRepository.get_by_public_widget_id().
+        - Validates normalized origin against business.allowed_origins (deny-by-default).
+        - Rejects businesses with agent_config.chat_enabled=False.
+        - Binds the JWT to is_preview=False, normalized origin, and business.widget_token_version.
+        - Never includes a user_id claim or returns signing secrets.
+        """
+        normalized_origin = normalize_origin(origin)
+        if not normalized_origin:
+            raise WidgetOriginNotAllowedError("Missing or invalid request origin header.")
+
+        policy_origin = validate_public_origin_policy(normalized_origin)
+        if not policy_origin:
+            logger.warning(
+                "Rejected public widget session for origin violating environment origin policy."
+            )
+            raise WidgetOriginNotAllowedError(
+                "Origin is not authorized for this business or widget token."
+            )
+
+        business = await self.business_repo.get_by_public_widget_id(
+            db=db,
+            public_widget_id=public_widget_id,
+            only_active=True,
+        )
+        if business is None:
+            raise WidgetBusinessNotFoundError()
+
+        if not business.is_origin_allowed(policy_origin):
+            logger.warning(
+                f"Rejected public widget session for disallowed origin on business={business.id}"
+            )
+            raise WidgetOriginNotAllowedError()
+
+        db_config = await self.agent_config_service.get_config(db, business_id=business.id)
+        agent_config = db_config if db_config is not None else AgentConfig(business_id=business.id)
+        if not agent_config.chat_enabled:
+            logger.warning(
+                f"Rejected public widget session on disabled chat channel for business={business.id}"
+            )
+            raise ChatDisabledError("Chat is currently disabled for this business.")
+
+        settings = get_settings()
+        validity_minutes = settings.WIDGET_TOKEN_EXPIRE_MINUTES or 15
+        now = datetime.now(timezone.utc)
+        expires_at = now + timedelta(minutes=validity_minutes)
+
+        token = generate_widget_token(
+            business_id=business.id,
+            expire_minutes=validity_minutes,
+            issued_at=now,
+            is_preview=False,
+            origin=policy_origin,
+            token_version=business.widget_token_version,
+            user_id=None,
+        )
+
+        logger.info(
+            f"Issued public widget session token for business_id={business.id} "
+            f"token_version={business.widget_token_version}"
+        )
+
+        return PublicWidgetSessionResponse(
+            token=token,
+            expires_at=expires_at,
+        )
+
+    async def get_public_embed_config(
+        self,
+        db: AsyncSession,
+        public_widget_id: uuid.UUID,
+    ) -> PublicWidgetEmbedConfigResponse:
+        """Resolves sanitized public widget configuration for iframe initialization and CSP.
+
+        Security guarantees:
+        - Resolves business strictly from BusinessRepository.get_by_public_widget_id(only_active=True).
+        - Raises WidgetBusinessNotFoundError (404) for unknown or inactive businesses.
+        - Retrieves AgentConfig via AgentConfigService and applies standard AgentConfig defaults.
+        - Returns chat_enabled=False when chat is disabled so the CSP proxy can deny framing.
+        - Normalizes, validates, and deduplicates allowed_origins without wildcards or unsafe entries.
+        - Never exposes business_id, public_widget_id, widget_token_version, secrets, or owner data.
+        """
+        business = await self.business_repo.get_by_public_widget_id(
+            db=db,
+            public_widget_id=public_widget_id,
+            only_active=True,
+        )
+        if business is None:
+            raise WidgetBusinessNotFoundError()
+
+        db_config = await self.agent_config_service.get_config(db, business_id=business.id)
+        agent_config = (
+            AgentConfig.from_orm_model(db_config)
+            if db_config is not None
+            else AgentConfig(business_id=business.id)
+        )
+
+        normalized_origins: List[str] = []
+        seen_origins = set()
+        for raw_origin in business.allowed_website_origins:
+            normalized = validate_public_origin_policy(raw_origin)
+            if normalized and normalized not in seen_origins:
+                seen_origins.add(normalized)
+                normalized_origins.append(normalized)
+
+        return PublicWidgetEmbedConfigResponse(
+            business_name=business.name,
+            chat_enabled=bool(agent_config.chat_enabled),
+            greeting=agent_config.greeting,
+            language_priority=list(agent_config.language_priority or ["en", "ur"]),
+            allowed_origins=normalized_origins,
+        )
 
     @property
     def orchestrator(self) -> AIOrchestrator:
@@ -133,6 +282,7 @@ class ChatService:
         business_id: uuid.UUID,
         request: ChatMessageRequest,
         business: Optional[Business] = None,
+        user_id: Optional[uuid.UUID] = None,
     ) -> ChatMessageResponse:
         """Processes a chat turn with distributed locking, idempotency, and transactional safety.
 
@@ -150,6 +300,8 @@ class ChatService:
         """
         if not business_id or not isinstance(business_id, uuid.UUID):
             raise ValueError("A valid business_id is required.")
+        if user_id is not None and not isinstance(user_id, uuid.UUID):
+            raise ValueError("A valid UUID user_id is required when supplied.")
 
         # 0. Dynamic AgentConfig Loading & Channel Enforcement
         db_config = await self.agent_config_service.get_config(db, business_id=business_id)
@@ -279,6 +431,7 @@ class ChatService:
                 channel=ChannelType.WEB,
                 message=user_msg.content,
                 conversation_id=conversation_id,
+                user_id=user_id,
                 history=history,
             )
 

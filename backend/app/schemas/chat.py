@@ -7,7 +7,7 @@ Defines request and response schemas for the public web chat widget and dashboar
 """
 
 from datetime import datetime
-from typing import Optional
+from typing import List, Optional
 import uuid
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -126,4 +126,71 @@ class ChatPreviewTokenResponse(BaseModel):
     expires_at: datetime = Field(
         ...,
         description="UTC timestamp when the preview token expires.",
+    )
+
+
+class PublicWidgetSessionRequest(BaseModel):
+    """Request payload for exchanging a public_widget_id for a short-lived public widget JWT."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+
+    public_widget_id: uuid.UUID = Field(
+        ...,
+        description="Non-secret public widget UUID identifying the business widget.",
+        examples=["9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d"],
+    )
+
+
+class PublicWidgetSessionResponse(BaseModel):
+    """Response returned when exchanging a public_widget_id for an origin-bound widget JWT."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+
+    token: str = Field(
+        ...,
+        description="Short-lived signed HS256 JWT bound to the requesting origin and token_version.",
+    )
+    expires_at: datetime = Field(
+        ...,
+        description="UTC timestamp when the public widget token expires.",
+    )
+
+
+class PublicWidgetEmbedConfigResponse(BaseModel):
+    """Sanitized public configuration returned for hosted widget CSP headers and UI setup.
+
+    Security notes:
+    - Omits internal identifiers (business_id, public_widget_id), widget_token_version,
+      signing secrets, owner info, and customer/conversation data.
+    - allowed_origins is provided for server-side Content-Security-Policy frame-ancestors
+      generation and must not be forwarded unnecessarily into client-side component props.
+    """
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+
+    business_name: str = Field(
+        ...,
+        description="Configured public display name of the active business.",
+    )
+    chat_enabled: bool = Field(
+        ...,
+        description="Whether web chat is currently enabled for this business.",
+    )
+    greeting: Optional[str] = Field(
+        default=None,
+        description="Optional customized greeting text from AgentConfig.",
+    )
+    language_priority: List[str] = Field(
+        default_factory=lambda: ["en", "ur"],
+        description="Ordered list of preferred conversation language codes.",
+    )
+    allowed_origins: List[str] = Field(
+        default_factory=list,
+        description="Normalized RFC 6454 origins permitted to frame the hosted widget (server-side CSP).",
     )

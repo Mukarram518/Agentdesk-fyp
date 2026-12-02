@@ -1,11 +1,15 @@
 """Rate limiting protection for authentication endpoints."""
 
+import ipaddress
 import time
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence, Tuple
+import uuid
 from fastapi import Request, HTTPException, status
+from redis.exceptions import RedisError
 from app.core.config import get_settings
 from app.core.logging import logger
 from app.core.redis import get_redis_client
+from app.core.widget_auth import normalize_origin
 
 settings = get_settings()
 
@@ -97,4 +101,485 @@ async def rate_limit_register(request: Request) -> None:
         f"register:{ip}",
         max_requests=settings.AUTH_RATE_LIMIT_REGISTER,
         window_seconds=60,
+    )
+
+
+# =====================================================================
+# Public Widget Session Rate Limiting (Phase 7A.2.3)
+# =====================================================================
+
+# Atomic fixed-window check-and-increment across both client IP and public_widget_id.
+# KEYS[1] = IP counter key, KEYS[2] = widget counter key
+# ARGV[1] = ip_limit, ARGV[2] = widget_limit, ARGV[3] = window_seconds
+# Returns {allowed (1|0), limit_kind (0=ok, 1=ip, 2=widget), retry_after_seconds}.
+WIDGET_SESSION_RATE_LIMIT_LUA = """
+local ip_key = KEYS[1]
+local widget_key = KEYS[2]
+local ip_limit = tonumber(ARGV[1])
+local widget_limit = tonumber(ARGV[2])
+local window = tonumber(ARGV[3])
+
+local ip_count = tonumber(redis.call("GET", ip_key) or "0")
+if ip_count >= ip_limit then
+    local ttl = redis.call("TTL", ip_key)
+    if ttl < 1 then ttl = window end
+    return {0, 1, ttl}
+end
+
+local widget_count = tonumber(redis.call("GET", widget_key) or "0")
+if widget_count >= widget_limit then
+    local ttl = redis.call("TTL", widget_key)
+    if ttl < 1 then ttl = window end
+    return {0, 2, ttl}
+end
+
+local new_ip = redis.call("INCR", ip_key)
+if new_ip == 1 or redis.call("TTL", ip_key) < 0 then
+    redis.call("EXPIRE", ip_key, window)
+end
+
+local new_widget = redis.call("INCR", widget_key)
+if new_widget == 1 or redis.call("TTL", widget_key) < 0 then
+    redis.call("EXPIRE", widget_key, window)
+end
+
+return {1, 0, 0}
+"""
+
+
+def _is_trusted_proxy(candidate_ip: str, trusted_proxies: Sequence[str]) -> bool:
+    """Returns True if candidate_ip falls within any configured trusted proxy IP or CIDR."""
+    if not trusted_proxies:
+        return False
+    try:
+        addr = ipaddress.ip_address(candidate_ip)
+    except ValueError:
+        return False
+
+    for entry in trusted_proxies:
+        if not entry or not isinstance(entry, str):
+            continue
+        try:
+            network = ipaddress.ip_network(entry.strip(), strict=False)
+            if addr in network:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
+def get_trusted_client_ip(
+    request: Request,
+    trusted_proxies: Optional[Sequence[str]] = None,
+) -> str:
+    """Extracts client IP safely without trusting arbitrary X-Forwarded-For headers.
+
+    Security rules:
+    - Uses request.client.host by default.
+    - Only inspects X-Forwarded-For when an explicit TRUSTED_PROXY_IPS policy is
+      configured AND the direct TCP peer (request.client.host) matches a trusted proxy.
+    - Walks X-Forwarded-For from right to left to find the first untrusted valid IP,
+      preventing client-controlled left-side spoofing.
+    """
+    direct_raw = request.client.host if (request.client and request.client.host) else ""
+    direct_ip = direct_raw.strip() if isinstance(direct_raw, str) else ""
+    if not direct_ip:
+        return "unknown"
+
+    try:
+        direct_ip = str(ipaddress.ip_address(direct_ip))
+    except ValueError:
+        pass
+
+    configured_proxies = (
+        trusted_proxies if trusted_proxies is not None else get_settings().TRUSTED_PROXY_IPS
+    )
+    if not configured_proxies or not _is_trusted_proxy(direct_ip, configured_proxies):
+        return direct_ip
+
+    forwarded_header = request.headers.get("X-Forwarded-For")
+    if forwarded_header is None and hasattr(request.headers, "items"):
+        for k, v in request.headers.items():
+            if isinstance(k, str) and k.lower() == "x-forwarded-for":
+                forwarded_header = v
+                break
+
+    if not forwarded_header or not isinstance(forwarded_header, str):
+        return direct_ip
+
+    hops = [part.strip() for part in forwarded_header.split(",") if part.strip()]
+    for hop in reversed(hops):
+        try:
+            canonical_hop = str(ipaddress.ip_address(hop))
+        except ValueError:
+            return direct_ip
+        if not _is_trusted_proxy(canonical_hop, configured_proxies):
+            return canonical_hop
+
+    return direct_ip
+
+
+async def enforce_public_widget_session_rate_limit(
+    request: Request,
+    public_widget_id: uuid.UUID,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis rate limits per client IP and per public_widget_id.
+
+    Security guarantees:
+    - Fixed-window counters keyed by normalized client IP and public_widget_id.
+    - Atomic Lua check-and-increment with atomic TTL expiration.
+    - Never trusts arbitrary X-Forwarded-For headers.
+    - Fails closed with sanitized HTTP 503 if Redis is unavailable (no memory fallback).
+    - Returns HTTP 429 with Retry-After header when either limit is exceeded.
+    """
+    current_settings = get_settings()
+    ip_limit = current_settings.WIDGET_SESSION_RATE_LIMIT_IP
+    widget_limit = current_settings.WIDGET_SESSION_RATE_LIMIT_WIDGET
+    window_seconds = current_settings.WIDGET_SESSION_RATE_LIMIT_WINDOW_SECONDS
+
+    if ip_limit <= 0 or widget_limit <= 0 or window_seconds <= 0:
+        logger.error("Invalid public widget session rate-limit configuration detected.")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Widget session rate-limit configuration is invalid.",
+        )
+
+    client_ip = get_trusted_client_ip(request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS)
+    ip_key = f"rate_limit:widget_session:ip:{client_ip}"
+    widget_key = f"rate_limit:widget_session:widget:{public_widget_id}"
+
+    try:
+        client = redis_client if redis_client is not None else get_redis_client()
+        if client is None:
+            raise RedisError("Redis client is not initialized.")
+
+        result = await client.eval(
+            WIDGET_SESSION_RATE_LIMIT_LUA,
+            2,
+            ip_key,
+            widget_key,
+            ip_limit,
+            widget_limit,
+            window_seconds,
+        )
+        if not isinstance(result, (list, tuple)) or len(result) < 3:
+            raise RedisError("Unexpected response from Redis rate-limit script.")
+        allowed = int(result[0])
+        retry_after = max(1, int(result[2]) if int(result[2]) > 0 else window_seconds)
+    except HTTPException:
+        raise
+    except (RedisError, OSError, TimeoutError, ValueError, TypeError) as exc:
+        logger.error(f"Redis unavailable during public widget session rate limiting: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Widget session service temporarily unavailable. Please retry shortly.",
+            headers={"Retry-After": "5"},
+        ) from exc
+    except Exception as exc:
+        logger.error(f"Unexpected Redis failure during public widget session rate limiting: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Widget session service temporarily unavailable. Please retry shortly.",
+            headers={"Retry-After": "5"},
+        ) from exc
+
+    if allowed != 1:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many widget session requests. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+# =====================================================================
+# Chat Message & Preview Token Rate Limiting (Phase 7A.3.1)
+# =====================================================================
+
+# Generic atomic multi-dimension fixed-window rate limiter.
+# Checks ALL keys against their limits before incrementing ANY counter.
+# KEYS[1..N] = Redis keys
+# ARGV[1..2N] = pairs (limit_i, window_seconds_i) for i = 1..N
+# Returns {allowed (1|0), violated_key_index (1-based or 0), retry_after_seconds}.
+MULTI_WINDOW_RATE_LIMIT_LUA = """
+local n = #KEYS
+for i = 1, n do
+    local limit = tonumber(ARGV[(i - 1) * 2 + 1])
+    local window = tonumber(ARGV[(i - 1) * 2 + 2])
+    local count = tonumber(redis.call("GET", KEYS[i]) or "0")
+    if count >= limit then
+        local ttl = redis.call("TTL", KEYS[i])
+        if ttl < 1 then ttl = window end
+        return {0, i, ttl}
+    end
+end
+
+for i = 1, n do
+    local window = tonumber(ARGV[(i - 1) * 2 + 2])
+    local next_count = redis.call("INCR", KEYS[i])
+    if next_count == 1 or redis.call("TTL", KEYS[i]) < 0 then
+        redis.call("EXPIRE", KEYS[i], window)
+    end
+end
+
+return {1, 0, 0}
+"""
+
+
+async def _enforce_atomic_redis_limits(
+    rules: Sequence[Tuple[str, int, int]],
+    rate_limit_detail: str,
+    unavailable_detail: str,
+    config_error_detail: str,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Evaluates all (key, limit, window_seconds) rules atomically in a single Redis Lua script."""
+    if not rules:
+        return
+
+    keys: List[str] = []
+    args: List[int] = []
+    max_window = 1
+    for redis_key, limit, window_seconds in rules:
+        if (
+            type(limit) is not int
+            or limit <= 0
+            or type(window_seconds) is not int
+            or window_seconds <= 0
+        ):
+            logger.error(config_error_detail)
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=config_error_detail,
+            )
+        keys.append(redis_key)
+        args.extend([limit, window_seconds])
+        if window_seconds > max_window:
+            max_window = window_seconds
+
+    try:
+        client = redis_client if redis_client is not None else get_redis_client()
+        if client is None:
+            raise RedisError("Redis client is not initialized.")
+
+        result = await client.eval(
+            MULTI_WINDOW_RATE_LIMIT_LUA,
+            len(keys),
+            *keys,
+            *args,
+        )
+        if not isinstance(result, (list, tuple)) or len(result) < 3:
+            raise RedisError("Unexpected response from Redis rate-limit script.")
+        allowed = int(result[0])
+        retry_after = max(1, int(result[2]) if int(result[2]) > 0 else max_window)
+    except HTTPException:
+        raise
+    except (RedisError, OSError, TimeoutError, ValueError, TypeError) as exc:
+        logger.error(f"Redis unavailable during rate limiting: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=unavailable_detail,
+            headers={"Retry-After": "5"},
+        ) from exc
+    except Exception as exc:
+        logger.error(f"Unexpected Redis failure during rate limiting: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=unavailable_detail,
+            headers={"Retry-After": "5"},
+        ) from exc
+
+    if allowed != 1:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=rate_limit_detail,
+            headers={"Retry-After": str(retry_after)},
+        )
+
+
+async def enforce_chat_message_rate_limit(
+    request: Request,
+    business_id: uuid.UUID,
+    is_preview: bool = False,
+    origin: Optional[str] = None,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic multi-dimension Redis rate limits on POST /api/v1/chat/messages.
+
+    Dimensions:
+    - Always: IP burst (5/10s), IP sustained (20/60s), and verified business sustained (120/60s).
+    - Public tokens (is_preview=False): also enforces verified public origin sustained (60/60s).
+    - Preview tokens (is_preview=True): skips the public-origin bucket.
+
+    Fails closed with sanitized HTTP 503 if Redis is unavailable.
+    """
+    current_settings = get_settings()
+    client_ip = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
+
+    burst_window = current_settings.CHAT_RATE_LIMIT_BURST_WINDOW_SECONDS
+    sustained_window = current_settings.CHAT_RATE_LIMIT_WINDOW_SECONDS
+
+    rules: List[Tuple[str, int, int]] = [
+        (
+            f"rate_limit:chat_msg:ip_burst:{client_ip}",
+            current_settings.CHAT_RATE_LIMIT_IP_BURST,
+            burst_window,
+        ),
+        (
+            f"rate_limit:chat_msg:ip:{client_ip}",
+            current_settings.CHAT_RATE_LIMIT_IP_SUSTAINED,
+            sustained_window,
+        ),
+        (
+            f"rate_limit:chat_msg:biz:{business_id}",
+            current_settings.CHAT_RATE_LIMIT_BUSINESS_SUSTAINED,
+            sustained_window,
+        ),
+    ]
+
+    if not is_preview:
+        normalized_origin = normalize_origin(origin)
+        if not normalized_origin:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Missing or invalid request origin header.",
+            )
+        rules.append(
+            (
+                f"rate_limit:chat_msg:origin:{business_id}:{normalized_origin}",
+                current_settings.CHAT_RATE_LIMIT_ORIGIN_SUSTAINED,
+                sustained_window,
+            )
+        )
+
+    await _enforce_atomic_redis_limits(
+        rules=rules,
+        rate_limit_detail="Too many chat requests. Please try again later.",
+        unavailable_detail="Chat service temporarily unavailable. Please retry shortly.",
+        config_error_detail="Chat message rate-limit configuration is invalid.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_preview_token_rate_limit(
+    request: Request,
+    user_id: uuid.UUID,
+    business_id: uuid.UUID,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis rate limits on POST /api/v1/chat/preview-token.
+
+    Dimensions (60s window defaults):
+    - Client IP (15/60s)
+    - Authenticated user (10/60s)
+    - Verified business (30/60s)
+
+    Fails closed with sanitized HTTP 503 if Redis is unavailable.
+    """
+    current_settings = get_settings()
+    client_ip = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
+    window = current_settings.CHAT_PREVIEW_RATE_LIMIT_WINDOW_SECONDS
+
+    rules: List[Tuple[str, int, int]] = [
+        (
+            f"rate_limit:chat_preview:ip:{client_ip}",
+            current_settings.CHAT_PREVIEW_RATE_LIMIT_IP,
+            window,
+        ),
+        (
+            f"rate_limit:chat_preview:user:{user_id}",
+            current_settings.CHAT_PREVIEW_RATE_LIMIT_USER,
+            window,
+        ),
+        (
+            f"rate_limit:chat_preview:biz:{business_id}",
+            current_settings.CHAT_PREVIEW_RATE_LIMIT_BUSINESS,
+            window,
+        ),
+    ]
+
+    await _enforce_atomic_redis_limits(
+        rules=rules,
+        rate_limit_detail="Too many preview token requests. Please try again later.",
+        unavailable_detail="Preview token service temporarily unavailable. Please retry shortly.",
+        config_error_detail="Preview token rate-limit configuration is invalid.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_public_widget_embed_config_rate_limit(
+    request: Request,
+    public_widget_id: uuid.UUID,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis rate limits on GET /api/v1/chat/widget/embed-config.
+
+    Dimensions (60s window defaults):
+    - Client IP (60/60s)
+    - Public widget ID (120/60s)
+
+    Checks all dimensions before incrementing any key and fails closed with sanitized
+    HTTP 503 if Redis is unavailable.
+    """
+    current_settings = get_settings()
+    client_ip = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
+    window = current_settings.WIDGET_EMBED_CONFIG_RATE_LIMIT_WINDOW_SECONDS
+
+    rules: List[Tuple[str, int, int]] = [
+        (
+            f"rate_limit:widget_embed_config:ip:{client_ip}",
+            current_settings.WIDGET_EMBED_CONFIG_RATE_LIMIT_IP,
+            window,
+        ),
+        (
+            f"rate_limit:widget_embed_config:widget:{public_widget_id}",
+            current_settings.WIDGET_EMBED_CONFIG_RATE_LIMIT_WIDGET,
+            window,
+        ),
+    ]
+
+    await _enforce_atomic_redis_limits(
+        rules=rules,
+        rate_limit_detail="Too many widget configuration requests. Please try again later.",
+        unavailable_detail="Widget configuration service temporarily unavailable. Please retry shortly.",
+        config_error_detail="Widget embed-config rate-limit configuration is invalid.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_internal_widget_embed_config_rate_limit(
+    public_widget_id: uuid.UUID,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis per-widget rate limits on GET /api/v1/internal/widget/embed-config.
+
+    Security guarantees:
+    - Executed ONLY after HMAC signature, timestamp, and replay verification succeed.
+    - Scoped per public_widget_id (120/60s default) without collapsing onto the Next.js server IP.
+    - Never inspects or trusts X-Forwarded-For headers.
+    - Fails closed with sanitized HTTP 503 if Redis is unavailable.
+    """
+    current_settings = get_settings()
+    window = current_settings.INTERNAL_WIDGET_CONFIG_RATE_LIMIT_WINDOW_SECONDS
+
+    rules: List[Tuple[str, int, int]] = [
+        (
+            f"rate_limit:widget_embed_config:internal:widget:{public_widget_id}",
+            current_settings.INTERNAL_WIDGET_CONFIG_RATE_LIMIT_WIDGET,
+            window,
+        ),
+    ]
+
+    await _enforce_atomic_redis_limits(
+        rules=rules,
+        rate_limit_detail="Too many widget configuration requests. Please try again later.",
+        unavailable_detail="Widget configuration service temporarily unavailable. Please retry shortly.",
+        config_error_detail="Internal widget embed-config rate-limit configuration is invalid.",
+        redis_client=redis_client,
     )

@@ -17,15 +17,31 @@ Security guarantees:
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException, Request, status
+import uuid
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import get_current_user
-from app.api.dependencies.widget import get_verified_widget_business
+from app.api.dependencies.widget import (
+    VerifiedWidgetContext,
+    _extract_raw_origin_header,
+    get_verified_widget_business,
+    get_verified_widget_context,
+)
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.exceptions import ChatDisabledError, ServiceUnavailableError
-from app.core.widget_auth import generate_widget_token
+from app.core.rate_limit import (
+    enforce_chat_message_rate_limit,
+    enforce_preview_token_rate_limit,
+    enforce_public_widget_embed_config_rate_limit,
+    enforce_public_widget_session_rate_limit,
+)
+from app.core.widget_auth import (
+    WidgetTokenConfigurationError,
+    generate_widget_token,
+    normalize_origin,
+)
 from app.models.business import Business
 from app.models.business_member import MemberRole
 from app.models.user import User
@@ -34,6 +50,9 @@ from app.schemas.chat import (
     ChatMessageResponse,
     ChatPreviewTokenRequest,
     ChatPreviewTokenResponse,
+    PublicWidgetEmbedConfigResponse,
+    PublicWidgetSessionRequest,
+    PublicWidgetSessionResponse,
 )
 from app.services.business_service import business_service
 from app.services.chat_service import (
@@ -42,6 +61,8 @@ from app.services.chat_service import (
     ChatService,
     chat_service,
     ConversationNotFoundError,
+    WidgetBusinessNotFoundError,
+    WidgetOriginNotAllowedError,
 )
 
 logger = logging.getLogger(__name__)
@@ -106,6 +127,14 @@ async def get_chat_widget_business(
     return business
 
 
+async def get_chat_widget_context(
+    _: None = Depends(enforce_widget_request_security),
+    context: VerifiedWidgetContext = Depends(get_verified_widget_context),
+) -> VerifiedWidgetContext:
+    """Authenticates and authorizes the Business tenant and verified claims for web chat turns."""
+    return context
+
+
 # =====================================================================
 # Preview Token Endpoint
 # =====================================================================
@@ -117,6 +146,7 @@ async def get_chat_widget_business(
     summary="Issue short-lived widget preview token for dashboard chat preview",
 )
 async def create_preview_token(
+    request: Request,
     payload: Optional[ChatPreviewTokenRequest] = None,
     user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
@@ -128,6 +158,7 @@ async def create_preview_token(
     - Resolves business and membership via business_service.get_current_user_business().
     - Never trusts payload.business_id: verifies caller is an active member with owner/admin role.
     - Rejects regular 'member' role with HTTP 403.
+    - Enforces atomic Redis rate limits (client IP, user.id, business.id) after authorization.
     - Generates signed HMAC token with is_preview=True and short expiration.
     - Never logs or exposes the signing secret or complete raw token.
     """
@@ -154,6 +185,12 @@ async def create_preview_token(
             detail="Only business owners and admins are authorized to obtain preview tokens.",
         )
 
+    await enforce_preview_token_rate_limit(
+        request=request,
+        user_id=user.id,
+        business_id=business.id,
+    )
+
     # Calculate expiration and issue preview token
     settings = get_settings()
     validity_minutes = settings.WIDGET_TOKEN_EXPIRE_MINUTES or 15
@@ -165,6 +202,7 @@ async def create_preview_token(
         expire_minutes=validity_minutes,
         issued_at=now,
         is_preview=True,
+        user_id=user.id,
     )
 
     logger.info(
@@ -179,6 +217,131 @@ async def create_preview_token(
 
 
 # =====================================================================
+# Public Widget Session Exchange Endpoint (Phase 7A.2.3)
+# =====================================================================
+
+
+@router.post(
+    "/widget/session",
+    response_model=PublicWidgetSessionResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Exchange public_widget_id for an origin-bound public widget JWT",
+)
+async def create_public_widget_session(
+    payload: PublicWidgetSessionRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+    service: ChatService = Depends(lambda: chat_service),
+) -> PublicWidgetSessionResponse:
+    """Exchanges a non-secret public_widget_id and verified Origin for a public widget JWT.
+
+    Security Guarantees:
+    - Enforces atomic Redis rate limits by client IP and public_widget_id (fail-closed HTTP 503).
+    - Requires a valid, non-empty HTTP Origin header without falling back to Referer (HTTP 403).
+    - Rejects Origin: null, wildcards, paths, queries, fragments, and non-HTTP schemes.
+    - Delegates business lookup, allowed_origins verification, chat_enabled check, and JWT issuance
+      to ChatService.create_public_widget_session().
+    - Never exposes internal exceptions or signing secrets.
+    """
+    await enforce_public_widget_session_rate_limit(
+        request=request,
+        public_widget_id=payload.public_widget_id,
+    )
+
+    raw_origin = _extract_raw_origin_header(request)
+    normalized_origin = normalize_origin(raw_origin)
+    if not normalized_origin:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Missing or invalid request origin header.",
+        )
+
+    try:
+        return await service.create_public_widget_session(
+            db=db,
+            public_widget_id=payload.public_widget_id,
+            origin=normalized_origin,
+        )
+    except WidgetBusinessNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc.message or "Widget not found or inactive."),
+        ) from exc
+    except (WidgetOriginNotAllowedError, ChatDisabledError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=str(exc.message or "Widget session request is not authorized."),
+        ) from exc
+    except WidgetTokenConfigurationError as exc:
+        logger.error(f"Widget token configuration error during session issuance: {exc}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Widget authentication is misconfigured on the server.",
+        ) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(f"Unexpected error creating public widget session: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="An unexpected error occurred while creating the widget session.",
+        ) from exc
+
+
+# =====================================================================
+# Public Widget Embed Configuration Endpoint (Phase 7B.1.1)
+# =====================================================================
+
+
+@router.get(
+    "/widget/embed-config",
+    response_model=PublicWidgetEmbedConfigResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get sanitized public widget configuration for hosted iframe & CSP",
+)
+async def get_public_widget_embed_config(
+    request: Request,
+    public_widget_id: uuid.UUID = Query(
+        ...,
+        description="Non-secret public widget UUID identifying the target business widget.",
+    ),
+    db: AsyncSession = Depends(get_db),
+    service: ChatService = Depends(lambda: chat_service),
+) -> PublicWidgetEmbedConfigResponse:
+    """Returns sanitized public configuration for a widget identifier.
+
+    Security Guarantees:
+    - Enforces atomic Redis rate limits (client IP 60/60s, widget 120/60s) before DB lookup.
+    - Fails closed with sanitized HTTP 503 + Retry-After: 5 if Redis is unavailable.
+    - Resolves active business strictly via public_widget_id (HTTP 404 when missing/inactive).
+    - Never exposes business_id, public_widget_id, widget_token_version, secrets, or owner data.
+    """
+    await enforce_public_widget_embed_config_rate_limit(
+        request=request,
+        public_widget_id=public_widget_id,
+    )
+
+    try:
+        return await service.get_public_embed_config(
+            db=db,
+            public_widget_id=public_widget_id,
+        )
+    except WidgetBusinessNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc.message or "Widget not found or inactive."),
+        ) from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.error(f"Unexpected error retrieving public widget embed config: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="An unexpected error occurred while retrieving widget configuration.",
+        ) from exc
+
+
+# =====================================================================
 # Chat Endpoint
 # =====================================================================
 
@@ -190,13 +353,15 @@ async def create_preview_token(
 )
 async def send_chat_message(
     payload: ChatMessageRequest,
-    business: Business = Depends(get_chat_widget_business),
+    request: Request,
+    widget_context: VerifiedWidgetContext = Depends(get_chat_widget_context),
     db: AsyncSession = Depends(get_db),
     service: ChatService = Depends(lambda: chat_service),
 ) -> ChatMessageResponse:
     """Processes a conversational chat turn for an authenticated web chat widget.
 
     Coordinates:
+    - Atomic multi-dimension Redis rate limiting before lock/DB/LLM execution
     - Distributed locking per (business_id, request_id)
     - Conversation creation or thread ownership validation
     - Idempotent user message persistence (Transaction 1)
@@ -205,12 +370,26 @@ async def send_chat_message(
     - Idempotent assistant reply persistence (Transaction 2)
     - Sanitized ChatMessageResponse matching documented public contract
     """
+    business = widget_context.business
+    verified_user_id = widget_context.verified_user_id
+    verified_origin = (
+        None if widget_context.payload.is_preview else widget_context.payload.origin
+    )
+
+    await enforce_chat_message_rate_limit(
+        request=request,
+        business_id=business.id,
+        is_preview=widget_context.payload.is_preview,
+        origin=verified_origin,
+    )
+
     try:
         response = await service.handle_chat_turn(
             db=db,
             business_id=business.id,
             request=payload,
             business=business,
+            user_id=verified_user_id,
         )
         return response
     except ChatDisabledError as exc:

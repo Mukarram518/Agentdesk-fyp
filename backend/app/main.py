@@ -4,10 +4,10 @@ import asyncio
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
 from app.api.health import router as health_router
 from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
+from app.core.cors import RouteScopedCORSMiddleware
 from app.core.database import close_database
 from app.core.redis import close_redis
 from app.core.arq import close_arq_pool, create_arq_pool
@@ -66,14 +66,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS Middleware configuration
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=settings.CORS_ORIGINS,
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
+# Route-scoped CORS Middleware (strict credentialed dashboard origins vs non-credentialed widget routes)
+app.add_middleware(RouteScopedCORSMiddleware)
 
 # Root level health router (/health) for infrastructure & platform probes
 app.include_router(health_router)

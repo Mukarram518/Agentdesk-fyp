@@ -115,7 +115,7 @@ async def create_business_for_user(
 @pytest.mark.asyncio
 async def test_owner_can_obtain_preview_token(async_client: AsyncClient):
     """Verifies that an authenticated business owner can obtain a preview token."""
-    _, session_token = await create_user_and_token(async_client, name="Owner User")
+    owner_user, session_token = await create_user_and_token(async_client, name="Owner User")
     biz = await create_business_for_user(async_client, session_token, name="Owner Clinic")
 
     res = await async_client.post(
@@ -132,6 +132,9 @@ async def test_owner_can_obtain_preview_token(async_client: AsyncClient):
     assert payload.business_id == uuid.UUID(biz["id"])
     assert payload.is_preview is True
     assert payload.token_type == "widget"
+    assert payload.user_id == uuid.UUID(owner_user["id"])
+    assert payload.origin is None
+    assert payload.token_version is None
 
 
 @pytest.mark.asyncio
@@ -161,6 +164,9 @@ async def test_admin_can_obtain_preview_token(async_client: AsyncClient):
     payload = verify_widget_token(data["token"], secret=TEST_WIDGET_SECRET)
     assert payload.business_id == uuid.UUID(biz["id"])
     assert payload.is_preview is True
+    assert payload.user_id == uuid.UUID(admin_user["id"])
+    assert payload.origin is None
+    assert payload.token_version is None
 
 
 @pytest.mark.asyncio
@@ -465,7 +471,13 @@ async def test_public_widget_token_obeys_business_allowed_origins(async_client: 
         await db.refresh(biz)
 
     # Public token (is_preview=False)
-    public_token = generate_widget_token(business_id=biz.id, secret=TEST_WIDGET_SECRET, is_preview=False)
+    public_token = generate_widget_token(
+        business_id=biz.id,
+        secret=TEST_WIDGET_SECRET,
+        is_preview=False,
+        origin="https://client-production-site.com",
+        token_version=biz.widget_token_version,
+    )
 
     # 1. Replay from dashboard origin: MUST BE REJECTED (403)
     chat_res_dashboard = await async_client.post(
@@ -544,3 +556,102 @@ async def test_preview_token_does_not_expose_secret_or_log_raw_token(
 
     # Complete raw token must not be in log output
     assert data["token"] not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_preview_token_not_invalidated_by_public_token_version_increment(
+    async_client: AsyncClient,
+):
+    """Verifies preview tokens carry user_id and stay valid when public widget_token_version increments."""
+    owner_user, session_token = await create_user_and_token(async_client, name="Rotation Owner")
+    biz = await create_business_for_user(async_client, session_token, name="Rotation Biz")
+
+    token_res = await async_client.post(
+        "/api/v1/chat/preview-token",
+        headers={"Authorization": f"Bearer {session_token}"},
+    )
+    assert token_res.status_code == 200
+    preview_token = token_res.json()["token"]
+
+    payload = verify_widget_token(preview_token, secret=TEST_WIDGET_SECRET)
+    assert payload.is_preview is True
+    assert payload.user_id == uuid.UUID(owner_user["id"])
+    assert payload.token_version is None
+    assert payload.origin is None
+
+    # Simulate public widget token revocation by rotating public_widget_id & incrementing widget_token_version
+    from app.repositories.business_repository import business_repository
+
+    async with async_session_factory() as db:
+        rotated = await business_repository.rotate_public_widget_id(
+            db, business_id=uuid.UUID(biz["id"])
+        )
+        await db.commit()
+        assert rotated is not None
+        assert rotated.widget_token_version >= 2
+
+    chat_res = await async_client.post(
+        "/api/v1/chat/messages",
+        json={"message": "Preview still valid after rotation", "request_id": str(uuid.uuid4())},
+        headers={
+            "X-Widget-Token": preview_token,
+            "Origin": "http://localhost:3000",
+        },
+    )
+    assert chat_res.status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_preview_turn_propagates_signed_user_id_and_legacy_preview_produces_none(
+    async_client: AsyncClient,
+):
+    """Signed preview JWT propagates user_id to orchestrator; legacy preview token yields None."""
+    from unittest.mock import patch
+    from app.services.chat_service import chat_service
+
+    owner_user, session_token = await create_user_and_token(async_client, name="Preview Id Owner")
+    biz = await create_business_for_user(async_client, session_token, name="Preview Id Biz")
+    expected_user_id = uuid.UUID(owner_user["id"])
+
+    token_res = await async_client.post(
+        "/api/v1/chat/preview-token",
+        headers={"Authorization": f"Bearer {session_token}"},
+    )
+    assert token_res.status_code == 200
+    preview_token = token_res.json()["token"]
+
+    legacy_preview_token = generate_widget_token(
+        business_id=uuid.UUID(biz["id"]),
+        secret=TEST_WIDGET_SECRET,
+        is_preview=True,
+        user_id=None,
+    )
+
+    with patch.object(
+        chat_service.orchestrator,
+        "handle_turn",
+        wraps=chat_service.orchestrator.handle_turn,
+    ) as spy_handle_turn:
+        res_signed = await async_client.post(
+            "/api/v1/chat/messages",
+            json={"message": "Signed preview turn", "request_id": str(uuid.uuid4())},
+            headers={
+                "X-Widget-Token": preview_token,
+                "Origin": "http://localhost:3000",
+            },
+        )
+        assert res_signed.status_code == 200
+        signed_turn_input = spy_handle_turn.call_args.kwargs["turn_input"]
+        assert signed_turn_input.user_id == expected_user_id
+
+        res_legacy = await async_client.post(
+            "/api/v1/chat/messages",
+            json={"message": "Legacy preview turn", "request_id": str(uuid.uuid4())},
+            headers={
+                "X-Widget-Token": legacy_preview_token,
+                "Origin": "http://localhost:3000",
+            },
+        )
+        assert res_legacy.status_code == 200
+        legacy_turn_input = spy_handle_turn.call_args.kwargs["turn_input"]
+        assert legacy_turn_input.user_id is None

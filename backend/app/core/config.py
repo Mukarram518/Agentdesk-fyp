@@ -2,7 +2,7 @@
 
 from functools import lru_cache
 from typing import List, Union
-from pydantic import Field, field_validator
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -134,10 +134,53 @@ class Settings(BaseSettings):
     # Public Web Widget Security (Phase 7 - Step 3)
     WIDGET_TOKEN_SECRET: Union[str, None] = None
     WIDGET_TOKEN_EXPIRE_MINUTES: int = 15
+    WIDGET_CORS_MAX_AGE_SECONDS: int = Field(default=600, gt=0)
+
+    # Internal Server-to-Server Widget Config Security (Phase 7B.1.4)
+    INTERNAL_WIDGET_CONFIG_SECRET: Union[SecretStr, None] = None
 
     # Rate Limiting
     AUTH_RATE_LIMIT_LOGIN: int = 10  # Max login attempts per minute per IP
     AUTH_RATE_LIMIT_REGISTER: int = 5  # Max registration attempts per minute per IP
+    WIDGET_SESSION_RATE_LIMIT_IP: int = Field(default=10, gt=0)
+    WIDGET_SESSION_RATE_LIMIT_WIDGET: int = Field(default=30, gt=0)
+    WIDGET_SESSION_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
+    WIDGET_EMBED_CONFIG_RATE_LIMIT_IP: int = Field(default=60, gt=0)
+    WIDGET_EMBED_CONFIG_RATE_LIMIT_WIDGET: int = Field(default=120, gt=0)
+    WIDGET_EMBED_CONFIG_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
+    INTERNAL_WIDGET_CONFIG_RATE_LIMIT_WIDGET: int = Field(default=120, gt=0)
+    INTERNAL_WIDGET_CONFIG_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
+    CHAT_RATE_LIMIT_IP_BURST: int = Field(default=5, gt=0)
+    CHAT_RATE_LIMIT_BURST_WINDOW_SECONDS: int = Field(default=10, gt=0)
+    CHAT_RATE_LIMIT_IP_SUSTAINED: int = Field(default=20, gt=0)
+    CHAT_RATE_LIMIT_BUSINESS_SUSTAINED: int = Field(default=120, gt=0)
+    CHAT_RATE_LIMIT_ORIGIN_SUSTAINED: int = Field(default=60, gt=0)
+    CHAT_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
+    CHAT_PREVIEW_RATE_LIMIT_IP: int = Field(default=15, gt=0)
+    CHAT_PREVIEW_RATE_LIMIT_USER: int = Field(default=10, gt=0)
+    CHAT_PREVIEW_RATE_LIMIT_BUSINESS: int = Field(default=30, gt=0)
+    CHAT_PREVIEW_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
+    TRUSTED_PROXY_IPS: Union[List[str], str] = []  # Explicit proxy IPs/CIDRs allowed to supply X-Forwarded-For
+
+    @field_validator("TRUSTED_PROXY_IPS", mode="before")
+    @classmethod
+    def assemble_trusted_proxy_ips(cls, v: Union[str, List[str], None]) -> List[str]:
+        if isinstance(v, str):
+            stripped = v.strip()
+            if not stripped:
+                return []
+            if not stripped.startswith("["):
+                return [i.strip() for i in stripped.split(",") if i.strip()]
+            import json
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, list):
+                    return [str(i).strip() for i in parsed if str(i).strip()]
+            except Exception:
+                return [i.strip() for i in stripped.split(",") if i.strip()]
+        elif isinstance(v, list):
+            return [str(i).strip() for i in v if str(i).strip()]
+        return []
 
     # Google OAuth
     GOOGLE_CLIENT_ID: Union[str, None] = None
