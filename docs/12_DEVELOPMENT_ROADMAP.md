@@ -1308,7 +1308,31 @@ Web Widget
 
 
 
-A customer can have a complete web chat conversation with the configured business AI.
+A customer can have a complete, cross-origin isolated web chat conversation with the configured business AI.
+
+
+
+\### Phase 7 / 7B Verification \& Acceptance Status (Step 7B.6 Audit)
+
+
+
+\* **Implemented and automated-tested**:
+
+  * Backend public widget identity (`public\_widget\_id`, `widget\_token\_version`, `allowed\_origins` via Alembic `0011\_public\_widget\_identity`), owner-only management API (`/api/v1/businesses/current/widget`, `/rotate`), origin-bound session exchange (`/api/v1/chat/widget/session`), internal HMAC-authenticated embed-config endpoint (`/api/v1/internal/widget/embed-config`), route-scoped CORS middleware, atomic Redis rate limiters, idempotent chat persistence (`request\_id`, distributed lock/lease checks), and AI orchestrator RAG/multilingual turn processing.
+
+  * Frontend `(widget)` route-group separation, fail-closed dynamic CSP proxy (`frontend/proxy.ts`), self-contained Shadow DOM loader (`/widget-loader.js`), typed `postMessage` bridge protocol + challenge handshake (`bridge-protocol.ts`, `use-widget-bridge.ts`), parent-owned closure session/retry/clear/reload transport (`loader-script.ts`), and responsive bilingual LTR/RTL iframe chat UI (`PublicWidgetEmbedShell.tsx`, `widget-chat-store.ts`).
+
+\* **Verified through real browser integration (historical Step 7B.5 run)**:
+
+  * Live end-to-end verification in Step 7B.5 using local `chrome.exe --headless=new` over CDP plus live HTTP security checks across distinct origins (`http://127.0.0.1:4100`, unapproved `http://127.0.0.1:4101`, `http://localhost:3000`, `http://localhost:8000`) backed by PostgreSQL + `pgvector` and Redis: confirmed dynamic `frame-ancestors` allow/block headers, non-credentialed CORS, closure-only JWT isolation, English & Urdu RTL conversation persistence with Groq replies, failure retry preserving exact `request\_id`, close/reopen, Clear without deleting server rows, iframe reload conversation reset, multi-widget isolation, disabled-chat fail-closed blocking, immediate origin revocation, and token rotation invalidation. *(Not re-run during Step 7B.6 final documentation stabilization.)*
+
+\* **Manual / Deferred Boundaries**:
+
+  * Interactive desktop Chrome MCP subagent attachment was unavailable due to missing `DevToolsActivePort` and replaced by standalone local Chromium CDP verification in Step 7B.5.
+
+  * Dedicated dashboard UI controls for managing `allowed\_origins`, viewing/copying the `<script>` embed snippet, and rotating `public\_widget\_id` are not yet added to the dashboard UI (owners manage widget identity/origins via the authenticated backend API, while `/agents` manages `chat\_enabled`, `greeting`, `tone`, and `language\_priority`).
+
+  * Dedicated conversation history dashboard views, lead capture tools, appointment booking, WhatsApp, and voice channels belong to later roadmap phases (Phases 8–13) and remain untouched.
 
 
 

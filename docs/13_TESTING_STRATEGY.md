@@ -3187,6 +3187,12 @@ Run:
 
 Web chat tests
 
+Public widget security, rate-limit, CORS, and embed-config tests
+
+Hosted widget isolation, dynamic CSP proxy, embed loader, bridge protocol, runtime bridge, parent session/chat transport, and hosted customer chat UI tests (`frontend/tests/widget-*.test.ts`)
+
+Cross-origin HTTP & live Chromium CDP integration acceptance verification (`customer origin <-> /widget-loader.js + /widget/embed <-> FastAPI + PostgreSQL/Redis`)
+
 E2E chat test
 
 ```

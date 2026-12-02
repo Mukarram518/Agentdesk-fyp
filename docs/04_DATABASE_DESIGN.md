@@ -588,6 +588,12 @@ Fields:
 
 | google\_refresh\_token | TEXT        |       No | Encrypted OAuth refresh token |
 
+| allowed\_origins      | JSONB       |      Yes | Normalized widget origin allowlist (`[]` denies all by default) |
+
+| public\_widget\_id     | UUID        |      Yes | Unique, non-secret public widget identifier |
+
+| widget\_token\_version | INTEGER     |      Yes | Positive integer token version (`>= 1`) incremented on rotation |
+
 | created\_at           | TIMESTAMPTZ |      Yes | Creation time                 |
 
 | updated\_at           | TIMESTAMPTZ |      Yes | Last update                   |
@@ -1218,21 +1224,27 @@ Fields:
 
 
 
-| Field           | Type        | Required | Description                |
+| Field            | Type        | Required | Description                                                               |
 
-| --------------- | ----------- | -------: | -------------------------- |
+| ---------------- | ----------- | -------: | ------------------------------------------------------------------------- |
 
-| id              | UUID        |      Yes | Primary key                |
+| id               | UUID        |      Yes | Primary key                                                               |
 
-| conversation\_id | UUID        |      Yes | Conversation               |
+| conversation\_id | UUID        |      Yes | Conversation (composite FK with `business\_id`)                           |
 
-| role            | VARCHAR     |      Yes | user/assistant/system/tool |
+| business\_id     | UUID        |      Yes | Tenant business foreign key                                               |
 
-| content         | TEXT        |      Yes | Message content            |
+| role             | VARCHAR     |      Yes | `user` or `assistant`                                                     |
 
-| audio\_link      | TEXT        |       No | Audio object reference     |
+| content          | TEXT        |      Yes | Non-empty message content                                                 |
 
-| created\_at      | TIMESTAMPTZ |      Yes | Message timestamp          |
+| request\_id      | UUID        |       No | Client idempotency key (unique per `(business\_id, request\_id)` non-null) |
+
+| reply\_to\_id    | UUID        |       No | Parent user message FK (unique partial index per assistant reply)         |
+
+| audio\_link      | TEXT        |       No | Audio object reference                                                    |
+
+| created\_at      | TIMESTAMPTZ |      Yes | Message timestamp                                                         |
 
 
 

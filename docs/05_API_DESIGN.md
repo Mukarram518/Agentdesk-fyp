@@ -1350,6 +1350,36 @@ The backend determines the authorized business.
 
 
 
+\## Public Widget Identity \& Allowed Origins (Owner-Only)
+
+
+
+```http
+
+GET   /api/v1/businesses/current/widget
+
+PUT   /api/v1/businesses/current/widget
+
+PATCH /api/v1/businesses/current/widget
+
+POST  /api/v1/businesses/current/widget/rotate
+
+```
+
+
+
+\* Protected strictly by owner-only authorization (`require_business_owner`) using server-side session business resolution (never trusting client-supplied `business_id`).
+
+\* `public_widget_id` is a server-generated, unique, **non-secret** public identifier for locating the business widget; it is not an authentication credential.
+
+\* `widget_token_version` (starting at `1`) is a monotonic positive integer used for public token revocation/version validation.
+
+\* `allowed_origins` stores up to 20 unique normalized HTTP/HTTPS origins (`normalize_origin()`); malformed entries, wildcards (`*`), `null`, paths, queries, fragments, and unsupported schemes are rejected with HTTP 422. An empty list (`[]`) is valid and denies public widget access by default.
+
+\* `POST /api/v1/businesses/current/widget/rotate` atomically generates a new `public_widget_id` and increments `widget_token_version` in a single database transaction, returning the new identifier and version without exposing signing secrets.
+
+
+
 \---
 
 
@@ -1387,6 +1417,8 @@ GET /api/v1/agents/config
 
 
 ```http
+
+PUT /api/v1/agents/config
 
 PATCH /api/v1/agents/config
 
@@ -1746,15 +1778,29 @@ The chat system supports:
 
 
 
-\* web chat widget
+\* public embeddable web chat widget (`is\_preview=false`)
 
-\* dashboard chat preview
-
-\* WhatsApp messages
+\* dashboard chat preview (`is\_preview=true`)
 
 
 
-For normal application chat:
+\## Dashboard Preview Token
+
+
+
+```http
+
+POST /api/v1/chat/preview-token
+
+```
+
+
+
+Owner/admin session-authenticated endpoint returning `{"token": "jwt", "expires\_at": "iso8601"}` (`is\_preview=true`, bound to `business\_id` and `user\_id`). Regular business `member` roles receive HTTP `403`.
+
+
+
+\## Submit Chat Message Turn
 
 
 
@@ -1766,7 +1812,9 @@ POST /api/v1/chat/messages
 
 
 
-Request:
+* **Headers**: `X-Widget-Token: <jwt>` (primary) or `Authorization: Bearer <jwt>` (query parameter tokens are rejected with `401`). Public tokens also require a matching HTTP `Origin` header (`403` on missing/mismatched origin; no `Referer` fallback).
+
+* **Request** (`ChatMessageRequest`, `extra="forbid"`):
 
 
 
@@ -1774,9 +1822,11 @@ Request:
 
 {
 
-&#x20; "conversation\_id": "uuid",
+&#x20; "conversation\_id": "uuid | null",
 
-&#x20; "message": "What services do you provide?"
+&#x20; "message": "What services do you provide?",
+
+&#x20; "request\_id": "uuid"
 
 }
 
@@ -1784,7 +1834,13 @@ Request:
 
 
 
-Response:
+  * `message`: 1–2000 trimmed characters.
+
+  * `request\_id`: client-generated UUIDv4 enforced for idempotency per `(business\_id, request\_id)`.
+
+
+
+* **Response (`200`, `ChatMessageResponse`)**:
 
 
 
@@ -1796,9 +1852,13 @@ Response:
 
 &#x20; "message": {
 
+&#x20;   "id": "uuid",
+
 &#x20;   "role": "assistant",
 
-&#x20;   "content": "We provide..."
+&#x20;   "content": "We provide...",
+
+&#x20;   "created\_at": "2026-12-01T12:00:00Z"
 
 &#x20; }
 
@@ -1808,7 +1868,7 @@ Response:
 
 
 
-The backend sends the message through the orchestrator.
+The backend verifies the widget JWT, enforces multi-dimension Redis rate limits, coordinates per-request distributed locking, runs the AI orchestrator cleanly outside long DB transactions, and persists the turn idempotently.
 
 
 
@@ -1851,6 +1911,182 @@ A public widget session must use a controlled business-specific identifier/token
 
 
 The backend determines which business the widget belongs to from trusted configuration.
+
+
+
+\## Public Widget Session Exchange (Phase 7A.2.3)
+
+
+
+```http
+
+POST /api/v1/chat/widget/session
+
+```
+
+
+
+Exchanges a non-secret `public\_widget\_id` and a valid HTTP `Origin` header for a short-lived, origin-bound public widget JWT (`is\_preview=False`).
+
+
+
+\* Request: `{"public\_widget\_id": "uuid"}` (`extra="forbid"`; rejects `business\_id`, `user\_id`, or unexpected fields with `422`).
+
+\* Origin requirement: requires a valid HTTP/HTTPS `Origin` header (`403` on missing, empty, `null`, wildcard `*`, malformed, or Referer-only requests).
+
+\* Eligibility checks: business must exist and be active (`404` otherwise), normalized `Origin` must be present in `allowed\_origins` (`403` otherwise), and `agent\_config.chat\_enabled` must be `true` (`403` otherwise).
+
+\* Response (`200`): `{"token": "jwt", "expires\_at": "iso8601"}` where the JWT carries `origin`, `token\_version`, `is\_preview=false`, and no `user\_id`.
+
+\* Rate limiting: atomic Redis Lua fixed-window checks per client IP (`WIDGET\_SESSION\_RATE\_LIMIT\_IP=10` / `60s`) and per `public\_widget\_id` (`WIDGET\_SESSION\_RATE\_LIMIT\_WIDGET=30` / `60s`), returning `429` with `Retry-After` on limit exceedance and failing closed with `503` if Redis is unavailable.
+
+\* Phase 7B parent-loader flow: the customer website loader (`widget-loader.js`, running in an origin listed in `allowed\_origins`) calls `POST /api/v1/chat/widget/session` with `credentials: "omit"` to obtain the origin-bound public JWT before sending chat turns.
+
+
+
+\## Chat Message \& Preview Token Rate Limiting (Phase 7A.3.1)
+
+
+
+\* `POST /api/v1/chat/messages`: after widget token & origin verification and before acquiring distributed locks or calling `ChatService`, an atomic multi-dimension Redis Lua limiter checks all applicable counters before incrementing:
+
+  \* Public tokens (`is\_preview=False`): Client IP burst (`CHAT\_RATE\_LIMIT\_IP\_BURST=5` / `CHAT\_RATE\_LIMIT\_BURST\_WINDOW\_SECONDS=10`), Client IP sustained (`CHAT\_RATE\_LIMIT\_IP\_SUSTAINED=20` / `60s`), Business sustained (`CHAT\_RATE\_LIMIT\_BUSINESS\_SUSTAINED=120` / `60s`), and Public business origin (`CHAT\_RATE\_LIMIT\_ORIGIN\_SUSTAINED=60` / `60s`, keyed by `business\_id` + verified `origin`).
+
+  \* Preview tokens (`is\_preview=True`): Client IP burst, Client IP sustained, and Business sustained (skips the public-origin bucket).
+
+  \* Idempotent retries (`request\_id` replays) consume rate-limit quota consistently because the check executes before `DistributedLock` and database lookups, preventing retry storms from consuming lock or PostgreSQL capacity.
+
+\* `POST /api/v1/chat/preview-token`: after user authentication (`get\_current\_user`), business resolution, and owner/admin role verification (`401`/`403` preserved), enforces an atomic `60s` Redis Lua limiter across Client IP (`CHAT\_PREVIEW\_RATE\_LIMIT\_IP=15`), authenticated `user.id` (`CHAT\_PREVIEW\_RATE\_LIMIT\_USER=10`), and verified `business.id` (`CHAT\_PREVIEW\_RATE\_LIMIT\_BUSINESS=30`).
+
+\* Both endpoints return `429` with `Retry-After` when exceeded, fail closed with sanitized `503` (`Retry-After: 5`) without in-memory fallback when Redis is unavailable, and resolve client IP via `TRUSTED\_PROXY\_IPS` policy (ignoring arbitrary `X-Forwarded-For` by default).
+
+
+
+\## Route-Scoped Widget CORS \& Parent-Loader Transport (Phase 7A.3.2)
+
+
+
+\* **Middleware (`RouteScopedCORSMiddleware`)**: separates credentialed dashboard CORS from non-credentialed public widget CORS with zero conflicting CORS layers:
+
+  \* **Dashboard \& management routes** (`/api/v1/auth/\*`, `/api/v1/businesses/\*`, `/api/v1/knowledge/\*`, `/api/v1/agents/\*`, `/api/v1/chat/preview-token`): allow only configured `CORS\_ORIGINS` with `Access-Control-Allow-Credentials: true`; third-party customer origins never receive `Access-Control-Allow-Origin` or credentialed access.
+
+  \* **Public widget transport routes** (`POST /api/v1/chat/widget/session`, `POST /api/v1/chat/messages`): configured `CORS\_ORIGINS` retain credentialed access for dashboard preview (`credentials: "include"`), while valid normalized third-party origins (HTTPS in production; HTTPS or localhost HTTP in dev/test via `validate\_public\_origin\_policy`) receive exact reflected `Access-Control-Allow-Origin` + `Vary: Origin`, `Access-Control-Max-Age` (`WIDGET\_CORS\_MAX\_AGE\_SECONDS=600`), **no** `Access-Control-Allow-Credentials`, `Access-Control-Allow-Methods: POST, OPTIONS`, and `Access-Control-Allow-Headers: Authorization, Content-Type, X-Widget-Token`.
+
+\* **Preflight vs `POST` authorization**: `OPTIONS` preflight requests omit JSON bodies and JWT header values, so middleware cannot enforce per-business `allowed\_origins` during preflight. Preflight permission only permits browser SOP transport; every `POST` still enforces `allowed\_origins`, signed JWT signature and `origin`, `widget\_token\_version`, active status, `chat\_enabled`, and rate limits.
+
+\* **Phase 7B parent-page loader flow**: the embed loader runs in the customer website's origin, calls `/api/v1/chat/widget/session` and `/api/v1/chat/messages` with `credentials: "omit"` (retaining the JWT in parent memory), mounts the hosted iframe without exposing the JWT, and communicates via `postMessage` validating `event.origin`, `event.source`, and exact `targetOrigin`.
+
+
+
+\## Public Widget Embed Configuration (Phase 7B.1.1)
+
+
+
+```http
+
+GET /api/v1/chat/widget/embed-config?public\_widget\_id=<uuid>
+
+```
+
+
+
+Returns the sanitized public display and CSP bootstrap configuration for an active business's hosted widget without requiring an owner session.
+
+
+
+\* Query parameter: `public\_widget\_id` (`uuid.UUID`, required; invalid UUID returns `422`).
+
+\* Rate limiting (executed before DB lookup): atomic Redis Lua fixed-window checks per trusted client IP (`WIDGET\_EMBED\_CONFIG\_RATE\_LIMIT\_IP=60` / `60s`, key `rate\_limit:widget\_embed\_config:ip:{ip}`) and per widget (`WIDGET\_EMBED\_CONFIG\_RATE\_LIMIT\_WIDGET=120` / `60s`, key `rate\_limit:widget\_embed\_config:widget:{public\_widget\_id}`). Returns `429` with `Retry-After` on overflow and fails closed with sanitized `503` (`Retry-After: 5`) if Redis is unavailable.
+
+\* Active/disabled handling: unknown or inactive businesses return HTTP `404`. Active businesses with `chat\_enabled=False` return `200` with `chat\_enabled=False` so `frontend/proxy.ts` emits `Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`. Missing `AgentConfig` applies documented defaults (`chat\_enabled=True`, `greeting=None`, `language\_priority=["en", "ur"]`).
+
+\* Response (`200`, `PublicWidgetEmbedConfigResponse`, `extra="forbid"`): `{"business\_name": str, "chat\_enabled": bool, "greeting": str | null, "language\_priority": [str], "allowed\_origins": [str]}`. Never exposes `business\_id`, `public\_widget\_id`, `widget\_token\_version`, signing secrets, owner info, or customer/conversation data. `allowed\_origins` is normalized for server-side CSP `frame-ancestors` construction and must not be forwarded unnecessarily into public client component props.
+
+\* Hosted frontend route & authenticated CSP proxy (Steps 7B.1.2–7B.1.4): `GET /widget/embed?widgetId=<uuid>&parentOrigin=<origin>` lives under Next.js `app/(widget)/` with an anonymous, transparent layout separated from `(dashboard)/` authentication providers (`AuthProvider`/`BusinessProvider`). `frontend/proxy.ts` calls the dedicated internal endpoint `GET /api/v1/internal/widget/embed-config?public\_widget\_id=<uuid>` (signing `v1\nGET\n/api/v1/internal/widget/embed-config\n<uuid>\n<unix-ts>\n<nonce>` via HMAC-SHA256 using server-only `INTERNAL\_WIDGET\_CONFIG\_SECRET`, sending `X-AgentDesk-Internal-Timestamp`, `X-AgentDesk-Internal-Nonce`, and `X-AgentDesk-Internal-Signature` with `cache: "no-store"` and `credentials: "omit"`). It validates the backend response (`frontend/lib/widget/csp.ts`), requires `chat\_enabled=True` and an exact normalized match for `parentOrigin`, and responds with `Cache-Control: no-store` plus HTTP `Content-Security-Policy: frame-ancestors <verified-origin>` (no `X-Frame-Options` conflict) — failing closed to `frame-ancestors 'none'` and `X-Frame-Options: DENY` on missing secret, error, timeout, missing/invalid parameter, or disallowed origin.
+
+
+
+\## Internal Widget Embed Configuration Endpoint (Phase 7B.1.4)
+
+
+
+```http
+
+GET /api/v1/internal/widget/embed-config?public\_widget\_id=<uuid>
+
+```
+
+
+
+Hidden from OpenAPI (`include\_in\_schema=False`) and excluded from public widget CORS permissions; used strictly by `frontend/proxy.ts`:
+
+
+
+\* **Authentication**: HMAC-SHA256 (`INTERNAL\_WIDGET\_CONFIG\_SECRET`, min 32 chars, server-only in both Next.js and FastAPI) over `v1\nGET\n/api/v1/internal/widget/embed-config\n<canonical-uuid>\n<unix-timestamp>\n<nonce>`, constant-time comparison, `±60s` timestamp skew, and atomic Redis nonce replay protection (`internal\_widget\_config:nonce:{nonce}`, `SET ... NX EX 120`, HTTP `401` on replay, `503` on missing secret or Redis outage).
+
+\* **Isolated Internal Rate Limit**: Applied only after auth and replay checks pass using `MULTI\_WINDOW\_RATE\_LIMIT\_LUA` keyed per widget (`rate\_limit:widget\_embed\_config:internal:widget:{public\_widget\_id}`, `INTERNAL\_WIDGET\_CONFIG\_RATE\_LIMIT\_WIDGET=120` / `60s`), never using the shared Next.js IP bucket or `X-Forwarded-For`, leaving the public `/api/v1/chat/widget/embed-config` endpoint (`60/60s` IP + `120/60s` widget) completely unchanged.
+
+\* **Response**: Reuses `ChatService.get\_public\_embed\_config()` and returns `PublicWidgetEmbedConfigResponse` (`200`) or `404` for unknown/inactive widgets.
+
+
+
+\## Public Embed JavaScript Loader Endpoint (Phase 7B.2)
+
+
+
+```http
+
+GET /widget-loader.js
+
+```
+
+
+
+Public installation snippet for business websites:
+
+
+
+```html
+
+<script
+
+  src="https://YOUR_AGENTDESK_DOMAIN/widget-loader.js"
+
+  data-widget-id="PUBLIC_WIDGET_ID"
+
+  async
+
+></script>
+
+```
+
+
+
+\* **Response Headers**: `Content-Type: application/javascript; charset=utf-8`, `X-Content-Type-Options: nosniff`, `Cache-Control: public, max-age=300`. Self-contained vanilla JS IIFE with zero React or secret material; `/widget-loader.js` is statically prerendered by `next build` with `NEXT\_PUBLIC\_API\_URL` baked at build time (rebuild Next.js whenever `NEXT\_PUBLIC\_API\_URL` changes).
+
+\* **Runtime Initialization & Mount**: Synchronously reads `document.currentScript` (`src` and `data-widget-id`), validates UUID format, derives the iframe origin strictly via `new URL(script.src).origin` (never from custom data attributes or hardcoded domains), preserves `window.location.origin` as `parentOrigin`, prevents duplicate launchers for the same widget ID via a Symbol-keyed `Map` registry, attaches a Shadow DOM root, renders a floating 56x56 launcher and responsive panel (380x600 desktop / 100dvh safe-area mobile), and mounts one persistent `<iframe>` pointing to `<derived-origin>/widget/embed?widgetId=<uuid>&parentOrigin=<encoded-origin>` with `sandbox="allow-scripts allow-same-origin"` and `referrerPolicy="no-referrer"`.
+
+\* \*\*Boundary\*\*: Loader runtime handles launcher/iframe lifecycle, safe fallback states, runtime `postMessage` bridge (`Step 7B.3.2`), parent-owned backend transport (`Step 7B.3.3`), hosted iframe customer chat UI (`Step 7B.4`), and verified cross-origin HTTP + Chromium integration (`Step 7B.5`).
+
+
+
+\## Public Widget `postMessage` Protocol \& Verified Context Handoff (Phase 7B.3.1)
+
+
+
+\* **Verified Server-to-RSC Context Header**: After authenticating with `GET /api/v1/internal/widget/embed-config`, `frontend/proxy.ts` strips any client-supplied `x-agentdesk-verified-widget-context` header and attaches a base64url JSON payload signed via `v1\nwidget-page-context\n<base64url>` HMAC-SHA256 (`INTERNAL\_WIDGET\_CONFIG\_SECRET`, 30s TTL + nonce). `app/(widget)/widget/embed/page.tsx` verifies this header inside `<Suspense>` via `await headers()` without trusting raw query parameters or exposing `allowed\_origins`, signatures, nonces, JWTs, or secrets to client props or browser response headers.
+
+\* **Versioned Bridge Envelope**: `{"source": "agentdesk-widget", "version": 1, "type": <event>, "payload": <object>}` (max `16 KB` UTF-8, exact key matching, rejects secret/transport keys):
+
+  \* *Iframe → Parent*: `AGENTDESK\_READY` (`{widgetId, instanceId, challenge}`), `AGENTDESK\_SEND\_MESSAGE` (`{clientMessageId, message}` 1..2000 trimmed chars), `AGENTDESK\_RETRY\_REQUEST` (`{clientMessageId}`), `AGENTDESK\_CLEAR\_CONVERSATION` (`{}`), `AGENTDESK\_CLOSE\_REQUEST` (`{}`).
+
+  \* *Parent → Iframe*: `AGENTDESK\_CHALLENGE` (`{widgetId, instanceId, challenge}`), `AGENTDESK\_INIT` (`{widgetId, instanceId, isOpen}`), `AGENTDESK\_OPEN` (`{isOpen: true}`), `AGENTDESK\_CLOSE` (`{isOpen: false}`), `AGENTDESK\_CHAT\_REPLY` (`{clientMessageId, conversationId, message: {id, role: "assistant", content, createdAt}}`), `AGENTDESK\_CHAT\_ERROR` (`{clientMessageId, code, message, retryable}` across `UNAUTHORIZED | FORBIDDEN | UNAVAILABLE | RATE\_LIMITED | INVALID\_INPUT | NETWORK\_ERROR | TIMEOUT | INTERNAL\_ERROR`, max 500 chars). Display fields (`businessName`, `greeting`, `languagePriority`, `chatEnabled`) remain exclusively on HMAC-verified Server Component props rendered inside the iframe.
+
+  \* *Runtime Bridge (Phase 7B.3.2)*: `frontend/lib/widget/loader-script.ts` and `frontend/lib/widget/use-widget-bridge.ts` (`PublicWidgetEmbedShell`) implement the bidirectional `window` `postMessage` handshake (`AGENTDESK\_CHALLENGE` → `AGENTDESK\_READY` → `AGENTDESK\_INIT`), monotonic `generation` / `instanceId` isolation, and open/close sync (`AGENTDESK\_OPEN`, `AGENTDESK\_CLOSE`, `AGENTDESK\_CLOSE\_REQUEST`).
+
+  \* *Parent-Owned Session & Chat Transport (Phase 7B.3.3)*: `widget-loader.js` (`route.ts` → `buildWidgetLoaderScript({ apiBaseUrl })` from `resolveServerBackendBaseUrl()`) acquires/reuses/refreshes origin-bound public JWTs in closure memory via `POST /api/v1/chat/widget/session` (`{ public\_widget\_id }`, `credentials: "omit"`, `cache: "no-store"`), submits turns via `POST /api/v1/chat/messages` (`X-Widget-Token`, `{ conversation\_id, message, request\_id: clientMessageId }`), preserves active `conversationId` and failed requests per instance for explicit `AGENTDESK\_RETRY\_REQUEST` (preserving `request\_id` without automatic duplicate sends on network/timeout errors), clears local state on `AGENTDESK\_CLEAR\_CONVERSATION` (preserving valid sessions, no server deletion call), aborts pending requests on `dispose()`, and emits validated `AGENTDESK\_CHAT\_REPLY` or curated `AGENTDESK\_CHAT\_ERROR` messages without ever sharing the JWT with the iframe.
+
+  \* *Hosted Iframe Customer Chat UI (Phase 7B.4 & 7B.5)*: `PublicWidgetEmbedShell.tsx` and `widget-chat-store.ts` render the responsive, accessible English/Urdu customer chat UI over `useWidgetBridge()` using solely server-verified props (`businessName`, `greeting`, `languagePriority`, `chatEnabled`, `verifiedParentOrigin`). `/widget/embed` calls `await connection()` inside `<Suspense>` so per-request HMAC timestamp checks run strictly at request time under Next.js 16 Cache Components. The UI generates CSPRNG UUIDv4 `clientMessageId` values per new message, sends via a button-driven composer compatible with `sandbox="allow-scripts allow-same-origin"` (no native HTML form submission), prevents duplicate concurrent sends, correlates `AGENTDESK\_CHAT\_REPLY` / `AGENTDESK\_CHAT\_ERROR` strictly by `clientMessageId`, reuses the exact original `clientMessageId` for retries, ignores late/duplicate/unrelated replies, renders RTL/LTR per message via `detectTextDirection()`, and never accesses JWTs, `conversationId`, `window.postMessage`, or direct backend `fetch`.
 
 
 

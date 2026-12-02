@@ -2382,6 +2382,54 @@ The widget must never contain provider secrets.
 
 
 
+\## Public Widget Parent-Loader Transport Architecture (Phase 7A.3.2 / 7B)
+
+
+
+```text
+
+Customer Website (Parent Origin)
+
+  └─ AgentDesk Loader Script (fetch credentials: "omit", holds public JWT in memory)
+
+       ├─ POST /api/v1/chat/widget/session ──▶ FastAPI (Route-Scoped Non-Credentialed CORS + Rate Limit)
+
+       ├─ POST /api/v1/chat/messages       ──▶ FastAPI (JWT Origin + Version + allowed_origins + Orchestrator)
+
+       └─ Validated postMessage (exact targetOrigin, event.origin, event.source)
+
+            └─ AgentDesk-Hosted Iframe UI (UI rendering only; no JWT / no session cookies)
+
+                 └─ Server Bootstrap: GET /api/v1/internal/widget/embed-config (HMAC-SHA256 + nonce -> sanitized UI config + CSP)
+
+```
+
+
+
+\* **Frontend Route-Group Separation (Step 7B.1.2)**: Next.js App Router separates `frontend/app/(dashboard)/` (wrapped in `AuthProvider` + `BusinessProvider` with dashboard URLs `/`, `/agents`, `/knowledge`, `/login`, `/register` unchanged) from `frontend/app/(widget)/` (anonymous layout with zero dashboard auth providers or session cookie requests, transparent background, hosting `/widget/embed`).
+
+\* **Dynamic Frame Protection & Authenticated Internal Proxy (Steps 7B.1.3–7B.1.4)**: `frontend/proxy.ts` matches `/widget/embed`, validates `widgetId` (UUID), untrusted `parentOrigin`, and server-only `NEXT_PUBLIC_API_URL` (HTTPS required in production; localhost HTTP only in non-production), signs server-to-server requests to `GET /api/v1/internal/widget/embed-config` with HMAC-SHA256 (`INTERNAL_WIDGET_CONFIG_SECRET`), timestamp (`+/-60s`), and single-use nonce (`cache: "no-store"`, `credentials: "omit"` without forwarding cookies, `Authorization`, `Origin`, or `X-Forwarded-For`), verifies `chat_enabled` and exact membership of `parentOrigin` in normalized `allowed_origins` (`frontend/lib/widget/csp.ts`), and emits HTTP `Content-Security-Policy: frame-ancestors <verified-origin>` (omitting conflicting `X-Frame-Options`) with `Cache-Control: no-store`. FastAPI verifies the HMAC signature in constant time, enforces single-use nonces atomically in Redis (`internal_widget_config:nonce:{nonce}`, EX 120), applies an isolated internal per-widget rate limit (`rate_limit:widget_embed_config:internal:widget:{public_widget_id}`, `120/60s`, no shared Next.js IP bucketing), and reuses `ChatService.get_public_embed_config()` without affecting public `/api/v1/chat/widget/embed-config`. All missing/weak secrets, invalid inputs, replay/auth failures, or Redis/API outages fail closed (`503` on backend, `frame-ancestors 'none'` + `X-Frame-Options: DENY` on proxy).
+
+\* **Public Embed JavaScript Loader (Step 7B.2)**: `GET /widget-loader.js` (`frontend/app/(widget)/widget-loader.js/route.ts` backed by `frontend/lib/widget/loader-script.ts`) serves a self-contained vanilla JS IIFE (`Content-Type: application/javascript; charset=utf-8`, `X-Content-Type-Options: nosniff`, `Cache-Control: public, max-age=300`) with zero React or secret dependencies. Installed via `<script src="https://YOUR_AGENTDESK_DOMAIN/widget-loader.js" data-widget-id="PUBLIC_WIDGET_ID" async></script>`, it synchronously captures `document.currentScript.src` and `data-widget-id`, derives the AgentDesk iframe origin from `new URL(script.src).origin`, deduplicates repeated script tags via a Symbol-keyed `Map` on `window` keyed by `widgetId`, mounts a Shadow DOM root containing accessible floating launcher + responsive desktop (`380x600`) / mobile (`100dvh` safe-area) panel UI without global CSS or `innerHTML`, and mounts one persistent `/widget/embed?widgetId=<uuid>&parentOrigin=<origin>` iframe (`sandbox="allow-scripts allow-same-origin"`, `referrerPolicy="no-referrer"`) with customer-friendly loading/error/config fallback states.
+
+\* **Typed Bridge Protocol & Verified Page Context Handoff (Step 7B.3.1)**: `frontend/lib/widget/bridge-protocol.ts` defines the strict `{ source: "agentdesk-widget", version: 1, type, payload }` discriminated union (max 16 KB serialized size, 2000-char user messages, 500-char sanitized errors, strict UUIDs, zero secret/transport keys) and single-use 10s handshake challenge flow (`AGENTDESK_CHALLENGE` -> `AGENTDESK_READY` -> `AGENTDESK_INIT` with `{ widgetId, instanceId, isOpen }` only). `frontend/proxy.ts` strips any client-supplied `x-agentdesk-verified-widget-context` header and forwards a purpose-separated (`v1\nwidget-page-context\n<base64url>`), 30s-expiring HMAC-SHA256 signed context to `frontend/app/(widget)/widget/embed/page.tsx`, which verifies it via `await headers()` inside `<Suspense>` and passes only safe display metadata (`widgetId`, `verifiedParentOrigin`, `businessName`, `greeting`, `languagePriority`, `chatEnabled`) exclusively as verified Server Component props to `PublicWidgetEmbedShell` (failing closed without trusting raw query strings).
+
+\* **Secure Parent/Iframe Runtime Bridge (Step 7B.3.2)**: `frontend/lib/widget/loader-script.ts` runs a per-instance runtime `postMessage` bridge generating a CSPRNG `instanceId` and 10s challenge, enforcing `event.origin === config.iframeOrigin` and `event.source === iframe.contentWindow`, bounding challenge retries (`150ms`), incrementing monotonic `generation` on teardown/recreation to drop stale frames, rejecting duplicate/expired `AGENTDESK_READY` handshakes, synchronizing `AGENTDESK_OPEN` / `AGENTDESK_CLOSE` / `AGENTDESK_CLOSE_REQUEST` (with launcher focus restoration), and isolating multiple widgets cleanly. `frontend/lib/widget/use-widget-bridge.ts` (`PublicWidgetEmbedShell`) verifies `event.origin === verifiedParentOrigin` and `event.source === window.parent`, fails closed (`disabled`) when `verifiedParentOrigin` is invalid/missing, ignores pre-`INIT` actions and post-`INIT` replayed challenges, and exposes typed UI bridge hooks without ever contacting backend APIs directly.
+
+\* **Parent-Loader Session & Chat API Transport (Step 7B.3.3)**: `frontend/app/(widget)/widget-loader.js/route.ts` injects only the validated server-configured public API base URL (`resolveServerBackendBaseUrl()`) into `buildWidgetLoaderScript({ apiBaseUrl })` (never trusting HTML attribute overrides). Inside the customer-page parent loader, each widget instance owns strictly closure-private state (never on `window`, registry objects, DOM, storage, or `postMessage`): (1) a reusable origin-bound public session JWT obtained via `POST /api/v1/chat/widget/session` (`{ public_widget_id }`, `credentials: "omit"`, `cache: "no-store"`) with single-flight acquisition, proactive expiration-buffer refresh, and single-attempt `401` refresh recovery; (2) active `conversationId`, single-flight turn coordination, and bounded pending/completed request history keyed by `clientMessageId` (`request_id` UUID); and (3) `POST /api/v1/chat/messages` (`X-Widget-Token`, `credentials: "omit"`, `cache: "no-store"`, `{ conversation_id, message, request_id }`), mapping valid replies to `AGENTDESK_CHAT_REPLY`, safely preserving `request_id` on ambiguous failures for explicit `AGENTDESK_RETRY_REQUEST` (no blind automatic duplicate sends on network/timeout errors), resetting local conversation/pending state on `AGENTDESK_CLEAR_CONVERSATION` while preserving valid sessions, aborting in-flight requests on `dispose()`, and mapping all HTTP/network/timeout/malformed failures into sanitized `AGENTDESK_CHAT_ERROR` payloads. The hosted iframe never receives or stores the JWT.
+
+\* \*\*Hosted Iframe Customer Chat UI (Step 7B.4)\*\*: `frontend/lib/widget/widget-chat-store.ts` (`createWidgetChatStore`, `useWidgetChat`, `resolveWidgetLanguagePresentation`) and `frontend/components/widget/PublicWidgetEmbedShell.tsx` render the accessible, mobile-responsive customer chat interface inside `/widget/embed` strictly from server-verified props (`businessName`, `greeting`, `languagePriority`, `chatEnabled`, `verifiedParentOrigin`) with dedicated fail-closed unavailable and disabled states. The iframe manages only presentation state (visible messages, draft, loading indicator, pending request ID, sanitized error banner, live announcements, unread status) over `useWidgetBridge()`, correlates replies/errors strictly by CSPRNG UUIDv4 `clientMessageId` (ignoring late/duplicate/unrelated frames), preserves the original `clientMessageId` across retries, applies per-message RTL/LTR direction via `detectTextDirection()` alongside `languagePriority`, triggers sends directly from a button-driven composer (compatible with `sandbox="allow-scripts allow-same-origin"` without `allow-forms`), executes zero direct backend requests, and holds zero JWTs or active `conversationId` state.
+
+
+
+\* \*\*Cross-Origin Integration & Security Acceptance (Step 7B.5)\*\*: Verified end-to-end across a distinct customer origin (`http://127.0.0.1:4100` and unapproved port `http://127.0.0.1:4101`), Next.js production server (`http://localhost:3000`), and FastAPI backend (`http://localhost:8000`) backed by PostgreSQL (`pgvector`) and Redis. `/widget/embed` opts explicitly into request-time dynamic rendering (`await connection()` inside `<Suspense>`) for signed context timestamp verification under Next.js 16 Cache Components, and the parent loader restarts the challenge handshake upon launcher open whenever an uninitialized hidden iframe was throttled prior to opening. Live Chromium CDP and HTTP checks confirmed exact `frame-ancestors` CSP emission and fail-closed `frame-ancestors 'none'` + `X-Frame-Options: DENY` enforcement, non-credentialed route-scoped CORS, closure-only JWT containment, English/Urdu RTL turn persistence, retry `request_id` preservation, Clear/reload conversation isolation, multi-widget isolation, disabled-chat blocking, immediate origin revocation, and token rotation invalidation.
+
+
+
+Dashboard routes retain separate credentialed CORS restricted strictly to configured `CORS\_ORIGINS`.
+
+
+
 \---
 
 

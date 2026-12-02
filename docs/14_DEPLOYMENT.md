@@ -1532,6 +1532,104 @@ Allowed origins should be environment-specific.
 
 
 
+\### Hosted Widget Headers, Internal Auth & Secret Synchronization (Steps 7B.1.3–7B.1.4)
+
+
+
+\* \*\*Reverse Proxy / Edge Headers\*\*: Hosting layers (Vercel, Nginx, Caddy, Cloudflare) must preserve HTTP `Content-Security-Policy`, `X-Frame-Options`, and `Cache-Control: no-store` emitted by `frontend/proxy.ts` on `/widget/embed` without injecting a global `X-Frame-Options: SAMEORIGIN`/`DENY` or caching `/widget/embed` HTML at the CDN edge, as stale CDN caches would bypass dynamic origin revocation.
+
+\* \*\*Authenticated Internal Proxy (No Shared-IP Collapse)\*\*: `frontend/proxy.ts` fetches `/api/v1/internal/widget/embed-config` with HMAC-SHA256 signatures and single-use nonces, avoiding the shared Next.js server IP rate-limit bucket across visitors without trusting forged `X-Forwarded-For` headers.
+
+\* \*\*Server-Only Secret Configuration \& Rotation\*\*: Operators must provision matching high-entropy `INTERNAL\_WIDGET\_CONFIG\_SECRET` values (minimum 32 characters) independently in both the Next.js server runtime and FastAPI backend environment (never prefixed with `NEXT\_PUBLIC\_` and never stored in Git or `.env.example`). Missing/mismatched secrets fail closed (`503` on backend, `frame-ancestors 'none'` on proxy). Because backend verification currently accepts one active secret at a time, rotate secrets carefully across both services during a coordinated cutover or maintenance window. Ensure system clocks stay NTP-synchronized within the `±60s` HMAC timestamp skew window.
+
+
+
+\### Public Web Widget Installation, Environment \& Operational Guide (Phase 7B)
+
+
+
+\#### 1. Required Deployment Environment Variables \& Processes
+
+
+
+* **Next.js Frontend (`frontend/.env.local` or host environment — never committed to Git)**:
+
+  * `NEXT\_PUBLIC\_API\_URL`: **Build-time requirement** for prerendered static `GET /widget-loader.js` (generated during `next build` as a static route) as well as server runtime origin resolution in `frontend/proxy.ts`. Rebuilding the frontend (`npm run build`) is mandatory whenever `NEXT\_PUBLIC\_API\_URL` changes. Must use `https://` when `ENVIRONMENT=production`; local HTTP (`localhost`, `127.0.0.1`, `[::1]`) is accepted only in non-production environments.
+
+  * `INTERNAL\_WIDGET\_CONFIG\_SECRET`: Server-only HMAC-SHA256 secret (min 32 characters) matching the FastAPI backend value. Never expose via `NEXT\_PUBLIC\_*`.
+
+  * `ENVIRONMENT`: Optional explicit override (`development` / `production`); defaults to `NODE\_ENV` (`production` under `next start`). Production rejects non-HTTPS customer origins and non-HTTPS backend URLs.
+
+* **FastAPI Backend (`backend/.env` or host environment — never committed to Git)**:
+
+  * `WIDGET\_TOKEN\_SECRET` (min 32 chars) and `WIDGET\_TOKEN\_EXPIRE\_MINUTES` (default `15`).
+
+  * `INTERNAL\_WIDGET\_CONFIG\_SECRET` (min 32 chars, identical to Next.js server secret).
+
+  * `ENVIRONMENT`, `CORS\_ORIGINS` (dashboard origin allowlist for credentialed routes only), `TRUSTED\_PROXY\_IPS` (explicit proxy CIDR/IP list when deployed behind a reverse proxy).
+
+  * PostgreSQL (`DATABASE\_URL` with `pgvector` extension enabled) upgraded via `alembic upgrade head` (through `0011\_public\_widget\_identity`).
+
+  * Redis (`REDIS\_URL`) available at runtime (atomic widget rate limits, distributed chat locks, and internal nonce replay checks fail closed with `503` if Redis is unavailable).
+
+  * LLM configuration (`LLM\_PROVIDER`, `GROQ\_API\_KEY`, `GROQ\_MODEL`, etc.).
+
+* **Production Process Topology & HTTPS**:
+
+  * Run separate processes for the Next.js server (`npm run start`), FastAPI API server (`uvicorn app.main:app`), and ARQ background worker (`arq app.worker.settings.WorkerSettings`), sharing managed PostgreSQL (`pgvector`) and Redis over TLS/secure networking, with HTTPS terminated in front of both frontend and backend origins in production. Keep `.env` and `.env.local` excluded from Git and maintain only secret-free variable names in `.env.example` templates.
+
+
+
+\#### 2. Owner Setup, Installation \& Lifecycle Operations
+
+
+
+1. **Configure Business Origins & Obtain `PUBLIC\_WIDGET\_ID`**: Use owner-authenticated API routes (`GET /api/v1/businesses/current/widget`, `PUT / PATCH /api/v1/businesses/current/widget`) to inspect `public\_widget\_id` and register up to `20` normalized customer origins in `allowed\_origins` (`[]` denies all customer sites by default; `https://` is required in production). Configure greeting, language priority (`en`/`ur`), and `chat\_enabled` in the dashboard `/agents` page or `GET/PUT/PATCH /api/v1/agents/config`. *(Dedicated dashboard UI controls for managing `allowed\_origins`, copying the install snippet, and rotating `public\_widget\_id` are not yet part of `/agents` and remain API-managed.)*
+
+2. **Install on Customer Website**:
+
+
+
+```html
+
+<script
+
+  src="https://YOUR\_AGENTDESK\_DOMAIN/widget-loader.js"
+
+  data-widget-id="PUBLIC\_WIDGET\_ID"
+
+  async
+
+></script>
+
+```
+
+
+
+3. **How Embedding & Enforcement Work**: `widget-loader.js` captures its own script URL origin and `data-widget-id`, mounts the isolated Shadow DOM launcher, and opens `/widget/embed?widgetId=<uuid>&parentOrigin=<origin>`. `frontend/proxy.ts` verifies `allowed\_origins` and `chat\_enabled` via authenticated `GET /api/v1/internal/widget/embed-config` and emits `Content-Security-Policy: frame-ancestors <verified-origin>` (`Cache-Control: no-store`). The parent loader manages short-lived public JWTs via `POST /api/v1/chat/widget/session` and `POST /api/v1/chat/messages` with `credentials: "omit"`, keeping tokens out of the iframe.
+
+4. **Disable or Rotate Public Access**:
+
+   * **Disable immediately**: Toggle Web Chat off in `/agents` or send `chat\_enabled: false` to `PUT/PATCH /api/v1/agents/config` -> `/widget/embed` immediately emits `frame-ancestors 'none'` + `X-Frame-Options: DENY` and backend `/chat/widget/session` + `/chat/messages` reject requests with `403`.
+
+   * **Rotate identity & revoke active JWTs**: Call `POST /api/v1/businesses/current/widget/rotate` -> atomically rotates `public\_widget\_id` and increments `widget\_token\_version`, invalidating previously minted public widget JWTs (`401`). Update the customer `<script>` tag with the new `PUBLIC\_WIDGET\_ID`.
+
+
+
+\#### 3. Troubleshooting Widget Loading & Connectivity
+
+
+
+* **Widget launcher does not appear**: Verify `data-widget-id` is a valid UUID matching `public\_widget\_id`, `<script src=...>` points cleanly to `https://YOUR\_AGENTDESK\_DOMAIN/widget-loader.js`, and check browser DevTools Console/Network for script load errors (`widget-loader.js` deduplicates repeated script tags with the same `widgetId`).
+
+* **Frame refused / `"Chat Widget Unavailable"`**: Ensure the exact `scheme://host[:port]` of the embedding page appears in `allowed\_origins`, `chat\_enabled` is `true`, `business.is\_active` is `true`, and HTTPS is used on both the customer page and `NEXT\_PUBLIC\_API\_URL` when `ENVIRONMENT=production`. Verify no CDN/reverse proxy caches `/widget/embed` HTML or injects `X-Frame-Options: SAMEORIGIN`/`DENY`.
+
+* **HTTP `503` on embed-config, session, or chat**: Verify Redis connectivity, clock sync within `±60s`, and identical non-empty `INTERNAL\_WIDGET\_CONFIG\_SECRET` (`>= 32` chars) in both Next.js and FastAPI environments.
+
+* **Requests hit the wrong backend URL**: Verify `NEXT\_PUBLIC\_API\_URL` at Next.js build time and re-run `npm run build` because `/widget-loader.js` is statically prerendered during build.
+
+
+
 \---
 
 

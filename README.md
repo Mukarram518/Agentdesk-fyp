@@ -2,7 +2,7 @@
 
 > **Final Year Project (FYP)**  
 > **Team:** Mukarram Ali & Hadia Saleem  
-> **Current Status:** Phase 1A — Project Foundation Completed  
+> **Current Status:** Phases 0–7 Completed (Phase 7B Web Chat Stabilized)
 
 ---
 
@@ -96,19 +96,31 @@ cd backend
 pip install -r requirements.txt
 ```
 
-2. Run automated tests:
+2. Run database migrations:
+
+```bash
+alembic upgrade head
+```
+
+3. Start the ARQ background worker in a separate terminal (for async knowledge processing):
+
+```bash
+arq app.worker.settings.WorkerSettings
+```
+
+4. Run automated tests:
 
 ```bash
 pytest -v
 ```
 
-3. Start the FastAPI development server:
+5. Start the FastAPI development server:
 
 ```bash
 uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
 
-4. Verify health endpoint:
+6. Verify health endpoint:
 
 Open in browser or curl:
 - `http://127.0.0.1:8000/health` (Health & dependency check)
@@ -151,7 +163,7 @@ npm run dev
 3. Open your browser at:
 - `http://localhost:3000`
 
-The landing page displays the architecture foundation status and communicates live with the FastAPI backend health endpoint.
+The landing page displays the architecture foundation status and communicates live with the FastAPI backend health endpoint. See [`docs/14_DEPLOYMENT.md`](docs/14_DEPLOYMENT.md) for Web Chat widget installation (`widget-loader.js`), allowed-origin setup, and required environment variables.
 
 ---
 
@@ -170,12 +182,12 @@ docker compose down
 
 - [x] **Phase 0:** Documentation & Architecture Planning
 - [x] **Phase 1A:** Project Foundation (Repository, Next.js, FastAPI, PostgreSQL + pgvector, Redis)
-- [ ] **Phase 2:** Authentication (Argon2id, Session/Token Management)
-- [ ] **Phase 3:** Business Onboarding & Multi-Tenant Setup
-- [ ] **Phase 4:** Agent Configuration
-- [ ] **Phase 5:** Knowledge Base & RAG Pipeline
-- [ ] **Phase 6:** AI Orchestration Engine
-- [ ] **Phase 7:** Web Chat Widget
+- [x] **Phase 2:** Authentication (Argon2id, Session/Token Management)
+- [x] **Phase 3:** Business Onboarding & Multi-Tenant Setup
+- [x] **Phase 4:** Agent Configuration
+- [x] **Phase 5:** Knowledge Base & RAG Pipeline
+- [x] **Phase 6:** AI Orchestration Engine
+- [x] **Phase 7:** Web Chat Widget (Cross-origin embed loader, hosted iframe, parent transport, security acceptance)
 - [ ] **Phase 8:** Lead Qualification Agent
 - [ ] **Phase 9:** Appointment Booking
 - [ ] **Phase 10:** Google Calendar Integration

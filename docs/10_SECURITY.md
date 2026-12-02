@@ -1274,6 +1274,132 @@ The AI Orchestrator enforces the following security controls during tool executi
 
 
 
+\### Public Widget Identity \& Origin Management Controls (Phase 7A.1)
+
+
+
+\* \*\*Non-Secret Public Identifier (`public_widget_id`)\*\*: Used strictly to identify a business's public widget configuration; it must never be treated as an authentication credential or secret, and signing secrets (`WIDGET_TOKEN_SECRET`) must never be returned by widget management APIs.
+
+\* \*\*Token Version Revocation (`widget_token_version`)\*\*: Positive monotonic integer (`>= 1`) stored per business and incremented atomically in the same database transaction whenever `public_widget_id` is rotated, enabling future public-token revocation.
+
+\* \*\*Owner-Only Configuration\*\*: Viewing, updating `allowed_origins`, and rotating `public_widget_id` are restricted strictly to the business owner (`require_business_owner`), deriving tenant scope exclusively from authenticated session state.
+
+\* \*\*Deny-by-Default Origins\*\*: `allowed_origins` stores at most 20 deduplicated RFC 6454-normalized origins; empty lists (`[]`) deny all public widget origins by default, and wildcards (`*`), `null`, paths, queries, fragments, and unsafe schemes are rejected.
+
+
+
+\### Public Widget Session Exchange \& Rate Limiting (Phase 7A.2.3)
+
+
+
+\* \*\*Origin-Bound Session Exchange\*\*: `POST /api/v1/chat/widget/session` requires an explicit valid HTTP `Origin` header (no `Referer` fallback), resolves an active business strictly by `public\_widget\_id`, checks `allowed\_origins` and `agent\_config.chat\_enabled`, and mints a short-lived public JWT (`is\_preview=False`, normalized `origin`, current `token\_version`, no `user\_id`).
+
+\* \*\*Atomic Redis Rate Limiting (Fail Closed)\*\*: Uses an atomic Redis Lua fixed-window script enforcing configurable per-IP (`WIDGET\_SESSION\_RATE\_LIMIT\_IP=10` per `WIDGET\_SESSION\_RATE\_LIMIT\_WINDOW\_SECONDS=60`) and per-widget (`WIDGET\_SESSION\_RATE\_LIMIT\_WIDGET=30` per `60s`) counters with atomic TTL expiration; returns `429` with `Retry-After` when exceeded and fails closed with sanitized `503` if Redis is unavailable.
+
+\* \*\*Trusted Proxy IP Policy\*\*: Client IP extraction uses the direct peer address (`request.client.host`) and ignores `X-Forwarded-For` unless `TRUSTED\_PROXY\_IPS` is explicitly configured and matches the peer address (resolving right-to-left).
+
+\* \*\*Phase 7B Loader \& Iframe Architecture\*\*: Because browser `Origin` headers reflect the immediate requesting page origin, the customer-site parent loader (`widget-loader.js`) performs `POST /api/v1/chat/widget/session` and `POST /api/v1/chat/messages` with `credentials: "omit"` while keeping the JWT isolated from the AgentDesk-hosted `/widget/embed` iframe (Step 7B).
+
+
+
+\### Chat Message \& Preview Token Rate Limiting (Phase 7A.3.1)
+
+
+
+\* \*\*Atomic Multi-Dimension Lua Strategy\*\*: Both `POST /api/v1/chat/messages` (`enforce\_chat\_message\_rate\_limit`) and `POST /api/v1/chat/preview-token` (`enforce\_preview\_token\_rate\_limit`) use an atomic Redis Lua script (`MULTI\_WINDOW\_RATE\_LIMIT\_LUA`) that checks every applicable counter before incrementing any counter and sets TTLs atomically (`INCR` + `EXPIRE`).
+
+\* \*\*Key Namespace (`rate\_limit:`)\*\*:
+
+  \* Chat messages: `rate\_limit:chat\_msg:ip\_burst:{ip}`, `rate\_limit:chat\_msg:ip:{ip}`, `rate\_limit:chat\_msg:biz:{business\_id}`, and (for `is\_preview=False` only) `rate\_limit:chat\_msg:origin:{business\_id}:{normalized\_origin}`. Defaults: `5/10s` IP burst, `20/60s` IP sustained, `120/60s` business sustained, `60/60s` origin sustained.
+
+  \* Preview tokens: `rate\_limit:chat\_preview:ip:{ip}`, `rate\_limit:chat\_preview:user:{user\_id}`, `rate\_limit:chat\_preview:biz:{business\_id}`. Defaults: `15/60s` IP, `10/60s` user, `30/60s` business.
+
+\* \*\*Authorization \& Retries\*\*: Preview limits run after `get\_current\_user` and owner/admin role checks so regular members always receive `403` regardless of rate-limit state. Chat limits run after verified widget context resolution and before `DistributedLock` / PostgreSQL access, so idempotent retries (`request\_id` replays) consume quota consistently and retry storms cannot exhaust locks or database connections.
+
+\* \*\*Failure \& Proxy Controls\*\*: Zero in-memory fallback (fails closed with sanitized `503` and `Retry-After: 5` on Redis outage), returns `429` with Redis TTL `Retry-After`, and derives IP strictly via `get\_trusted\_client\_ip()` ignoring forged `X-Forwarded-For` headers unless `TRUSTED\_PROXY\_IPS` explicitly matches the peer.
+
+
+
+\### Route-Scoped CORS \& Parent-Loader Transport Controls (Phase 7A.3.2)
+
+
+
+\* \*\*Policy Isolation\*\*: `RouteScopedCORSMiddleware` restricts credentialed access (`Access-Control-Allow-Credentials: true`) strictly to configured dashboard `CORS\_ORIGINS`. Customer storefront origins are never added to global credentialed CORS and never receive `Access-Control-Allow-Origin` on dashboard, auth, business, knowledge, agent, or `/preview-token` routes.
+
+\* \*\*Public Widget Transport Policy\*\*: Restricted exclusively to `POST /api/v1/chat/widget/session` and `POST /api/v1/chat/messages` with `Access-Control-Allow-Methods: POST, OPTIONS`, `Access-Control-Allow-Headers: Authorization, Content-Type, X-Widget-Token`, `Vary: Origin`, `WIDGET\_CORS\_MAX\_AGE\_SECONDS=600`, exact normalized `Origin` reflection (never `*`, never `Referer`), and **no `Access-Control-Allow-Credentials`** for customer origins. Rejects `null`, wildcards, malformed/credentialed URLs, unsupported schemes, and non-HTTPS public customer origins (`validate\_public\_origin\_policy` enforces HTTPS-only in `production`).
+
+\* \*\*CORS Is Not Authentication\*\*: Preflight `OPTIONS` requests lack body/JWT payloads to identify a business tenant; browser CORS permission never grants access on `POST`, where `business.allowed\_origins`, HMAC JWT verification, signed `origin`, `widget\_token\_version`, `chat\_enabled`, and rate limits remain independently enforced.
+
+\* \*\*Phase 7B Loader \& Iframe Isolation\*\*: Parent-page loader executes `fetch(..., {credentials: "omit"})` under the customer site origin and keeps the widget JWT in parent memory; the AgentDesk-hosted iframe serves UI only with `CSP frame-ancestors` (Phase 7B) and communicates across frames via strict `postMessage` checks (`event.origin`, `event.source`, explicit `targetOrigin`).
+
+
+
+\### Public Widget Embed Configuration Controls (Phase 7B.1.1)
+
+
+
+\* \*\*Minimal Public Data Boundary\*\*: `GET /api/v1/chat/widget/embed-config` exposes only `business\_name`, `chat\_enabled`, `greeting`, `language\_priority`, and normalized `allowed\_origins` via `PublicWidgetEmbedConfigResponse` (`extra="forbid"`). Internal identifiers (`business\_id`, `public\_widget\_id`), `widget\_token\_version`, signing secrets, owner emails/accounts, and conversation data are strictly omitted.
+
+\* \*\*Server-Side CSP Consumption\*\*: `allowed\_origins` is normalized/validated via `validate\_public\_origin\_policy` for Next.js server-side HTTP `Content-Security-Policy: frame-ancestors` assembly and must not be forwarded unnecessarily into browser React component props. Active businesses with `chat\_enabled=False` return `chat\_enabled=False` so framing can be denied (`frame-ancestors 'none'`); unknown/inactive businesses return `404`.
+
+\* \*\*Atomic Redis Rate Limiting\*\*: Protected ahead of database access using `MULTI\_WINDOW\_RATE\_LIMIT\_LUA` across `rate\_limit:widget\_embed\_config:ip:{ip}` (`60/60s`) and `rate\_limit:widget\_embed\_config:widget:{public\_widget\_id}` (`120/60s`) with `get\_trusted\_client\_ip()`, `429` + `Retry-After`, and fail-closed `503` + `Retry-After: 5` on Redis failure.
+
+
+
+\### Hosted Iframe Route Isolation (Phase 7B.1.2)
+
+
+
+\* \*\*Auth-Free Route Group (`app/(widget)/`)\*\*: `GET /widget/embed` uses a dedicated anonymous, transparent Next.js layout with zero `AuthProvider` or `BusinessProvider` mounting, preventing the iframe from issuing `/api/v1/auth/me` requests or relying on `agentdesk\_session` cookies, while `(dashboard)/` retains existing authentication and URL paths unchanged.
+
+\* \*\*Non-Authoritative Query Hints\*\*: `widgetId` is UUID-validated and `parentOrigin` is treated strictly as an untrusted hint (`null` if malformed/wildcard/unsafe), never as an authorization decision.
+
+
+
+\### Dynamic Frame Protection Proxy \& Authenticated Internal Fetch (Phases 7B.1.3–7B.1.4)
+
+
+
+\* \*\*Next.js 16 HTTP Proxy (`frontend/proxy.ts`)\*\*: Matches `/widget/embed` cleanly without impacting dashboard routes, validates `widgetId` as a canonical UUID and requires HTTPS backend URLs in production (localhost HTTP only in non-production), signs internal requests to `GET /api/v1/internal/widget/embed-config` using `node:crypto` HMAC-SHA256 (`frontend/lib/widget/internal-auth.ts`) with `cache: "no-store"` and `credentials: "omit"`, and never forwards dashboard cookies, `Authorization`, `Origin`, `X-Widget-Token`, or untrusted `X-Forwarded-For` headers.
+
+\* \*\*Internal HMAC & Replay Controls (`backend/app/core/internal_auth.py`)\*\*: Verifies `v1\nGET\n/api/v1/internal/widget/embed-config\n<canonical-uuid>\n<unix-timestamp>\n<nonce>` via `hmac.compare\_digest` using `INTERNAL\_WIDGET\_CONFIG\_SECRET` (`SecretStr`, min 32 chars, server-only — never `NEXT\_PUBLIC\_*` and never exposed to browsers), enforces `±60s` timestamp skew, and reserves nonces atomically in Redis (`internal\_widget\_config:nonce:{nonce}`, `SET ... NX EX 120`, HTTP `401` on replay, fail-closed `503` on missing secret or Redis outage without in-memory fallback).
+
+\* \*\*Isolated Internal Per-Widget Rate Limiting\*\*: After HMAC and replay verification pass, enforces `rate\_limit:widget\_embed\_config:internal:widget:{public\_widget\_id}` (`120/60s`) atomically in Redis (`429` + `Retry-After`, `503` on outage) without shared-IP collapse, while preserving the public `/api/v1/chat/widget/embed-config` endpoint's unauthenticated `60/60s` IP + `120/60s` widget limits untouched. The internal route uses `include\_in\_schema=False` and receives no public widget CORS reflection.
+
+\* \*\*Defensive Origin Policy & CSP Construction (`frontend/lib/widget/csp.ts`)\*\*: Validates the JSON schema (`business\_name`, `chat\_enabled`, `greeting`, `language\_priority`, `allowed\_origins`), rejects wildcards (`*`), `'null'`, paths, queries, fragments, userinfo, CSP delimiters, and non-HTTPS customer origins in production (permitting `http://localhost`, `http://127.0.0.1`, `http://[::1]` only in non-production), and requires exact normalized equality between `parentOrigin` and backend `allowed\_origins`.
+
+\* \*\*Fail-Closed Framing & Cache Headers\*\*: Allowed requests emit `Content-Security-Policy: frame-ancestors <verified-origin>` (deleting `X-Frame-Options` to prevent header conflicts) and `Cache-Control: no-store`. Missing/weak secret, missing/invalid parameters, disallowed origins, `chat\_enabled=False`, `401`/`404`/`429`/`503`/timeout responses, and malformed payloads fail closed with `Content-Security-Policy: frame-ancestors 'none'`, `X-Frame-Options: DENY`, and `Cache-Control: no-store`. Operators must provision identical high-entropy secrets independently in Next.js and FastAPI environments and plan atomic/brief cutover during secret rotation. Reverse proxies/CDNs must not inject conflicting `X-Frame-Options` or override `Content-Security-Policy` on `/widget/embed`.
+
+
+
+\### Public JavaScript Embed Loader Security Controls (Phase 7B.2)
+
+
+
+\* \*\*Origin & Attribute Integrity\*\*: `GET /widget-loader.js` ships zero secrets or backend URLs and derives the hosted iframe origin exclusively from `new URL(script.src).origin` captured synchronously from `document.currentScript`, rejecting arbitrary `data-*` URL overrides and validating `data-widget-id` as a canonical UUID before mounting `/widget/embed?widgetId=<uuid>&parentOrigin=<origin>`. Invalid configurations fail cleanly into an accessible fallback panel without creating an iframe or leaking technical details.
+
+\* \*\*DOM, Sandbox & Duplicate Isolation\*\*: All styles, SVG icons, and launcher/panel DOM live inside an isolated Shadow DOM root built via safe DOM APIs without dynamic `innerHTML` or global CSS injection. Repeated script tags for the same widget ID are safely ignored via a non-polluting Symbol-keyed `Map` on `window`. The single persistent iframe uses `referrerPolicy="no-referrer"` and minimal `sandbox="allow-scripts allow-same-origin"` without camera, microphone, geolocation, download, popup, or top-navigation permissions.
+
+\* \*\*Completed Parent-Owned Transport Boundary\*\*: `widget-loader.js` runs runtime `postMessage` listeners (Step 7B.3.2) and executes parent-owned `/api/v1/chat/widget/session` + `/api/v1/chat/messages` calls (Step 7B.3.3) strictly from closure-private memory while keeping the iframe JWT-free; the hosted iframe renders the verified customer chat UI (Step 7B.4) without tokens or backend requests.
+
+
+
+\### Verified Parent-Origin Handoff \& Bridge Protocol Security (Phase 7B.3.1)
+
+
+
+\* \*\*Tamper-Resistant Proxy -> RSC Handoff (`frontend/lib/widget/internal-auth.ts`)\*\*: `frontend/proxy.ts` strips any client-supplied `x-agentdesk-verified-widget-context` header prior to processing and issues a 30-second HMAC-SHA256 signed base64url context using purpose separation (`v1\nwidget-page-context\n<base64url>`). `app/(widget)/widget/embed/page.tsx` verifies the signature via `crypto.timingSafeEqual`, checks `issuedAt`/`expiresAt`, and enforces exact `widgetId` and normalized `parentOrigin` matching inside `<Suspense>` via `await headers()`. Missing, expired, future-dated, tampered, or mismatched contexts fail closed to `Chat Widget Unavailable` without trusting raw query parameters or exposing `allowed\_origins`, signatures, nonces, JWTs, or secrets in response headers or client props.
+
+\* \*\*Strict `postMessage` Schema & Challenge Validation (`frontend/lib/widget/bridge-protocol.ts`)\*\*: Enforces `{source: "agentdesk-widget", version: 1, type, payload}` plain objects (`<= 16 KB`), exact per-event key schemas (`AGENTDESK\_INIT` carries `{widgetId, instanceId, isOpen}` only; verified display configuration remains server-rendered via RSC props), canonical UUIDs, `1..2000` char message limits, `<= 500` char sanitized errors, and explicit rejection of any secret/transport property (`token`, `jwt`, `secret`, `authorization`, `headers`, `apiUrl`, `backendUrl`, `businessId`, `widgetToken`). Unpredictable Web Crypto one-time challenges (`AGENTDESK\_CHALLENGE` / `AGENTDESK\_READY`) expire in 10 seconds, bind to `instanceId`, and consume single-use so old documents cannot replay handshakes.
+
+\* \*\*Runtime Bridge Isolation & Replay Defense (Phase 7B.3.2)\*\*: The parent loader (`frontend/lib/widget/loader-script.ts`) validates `event.origin === config.iframeOrigin` and `event.source === iframe.contentWindow`, enforces monotonic per-instance `generation`, bounds challenge retries (`150ms`), consumes the challenge once before issuing `AGENTDESK\_INIT`, rejects stale frames and duplicate `AGENTDESK\_READY` messages, isolates multiple widget instances by `(widgetId, instanceId, generation)`, and restores launcher focus on `AGENTDESK\_CLOSE\_REQUEST`. The iframe bridge (`frontend/lib/widget/use-widget-bridge.ts` in `PublicWidgetEmbedShell`) fails closed (`disabled`) when `verifiedParentOrigin` is invalid/missing, validates `event.origin === verifiedParentOrigin` and `event.source === window.parent`, rejects pre-`INIT` runtime actions and post-`INIT` replayed challenges, and never receives JWTs or performs direct backend requests.
+
+\* \*\*Parent-Loader Token Isolation & Transport Controls (Phase 7B.3.3)\*\*: Session acquisition (`POST /api/v1/chat/widget/session`) and chat turns (`POST /api/v1/chat/messages` with `X-Widget-Token`) run exclusively from the customer-origin parent loader with `credentials: "omit"`, `cache: "no-store"`, no manual `Origin` header, and server-validated `apiBaseUrl` (`resolveServerBackendBaseUrl()`, ignoring any `data-*` attribute overrides). Session JWTs, expiration metadata, `conversationId`, and pending request records stay strictly inside closure-private per-instance loader memory (never on `window`, registry objects, DOM attributes, `localStorage`, `sessionStorage`, cookies, URLs, or `postMessage`). Backend/network/timeout/malformed failures map to curated error messages under `WIDGET\_BRIDGE\_ERROR\_CODES` without leaking stack traces, secrets, or raw backend details, while ambiguous network/timeout failures never trigger blind duplicate sends (explicit retries reuse the exact original `request\_id` and `conversation\_id`).
+
+\* \*\*Hosted Iframe Customer Chat UI Controls (Phase 7B.4 \& 7B.5)\*\*: `PublicWidgetEmbedShell.tsx` and `widget-chat-store.ts` render customer and assistant content exclusively as escaped JSX text (zero `innerHTML` / `dangerouslySetInnerHTML`), derive business identity/greeting/language/enabled state solely from HMAC-verified Server Component props (`app/(widget)/widget/embed/page.tsx` with `await connection()` dynamic rendering), fail closed without interactive controls on unverified or disabled chat contexts, trigger sends via React click/keydown handlers (avoiding native `<form>` submission so `sandbox="allow-scripts allow-same-origin"` stays without `allow-forms`), execute zero `fetch` or direct `window.postMessage` calls, hold zero JWT or `conversationId` state, and correlate incoming replies/errors strictly to active pending CSPRNG UUIDv4 `clientMessageId` values. Verified live cross-origin integration (`Step 7B.5`) confirmed zero JWT leakage in DOM, URLs, `localStorage`, `sessionStorage`, or cookies across parent and iframe origins, immediate fail-closed enforcement on origin revocation and token rotation, and immediate CSP/CORS rejection of unapproved origins.
+
+
+
 \---
 
 
