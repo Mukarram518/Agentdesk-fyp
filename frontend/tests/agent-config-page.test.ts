@@ -2,7 +2,7 @@ import test, { describe } from "node:test";
 import assert from "node:assert/strict";
 import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { AgentConfigEditor } from "../app/agents/page";
+import { AgentConfigEditor } from "../app/(dashboard)/agents/page";
 import type { AgentConfigResponse } from "../types/agents";
 
 describe("Frontend AgentConfig Page & UI Components (Phase 4E)", () => {

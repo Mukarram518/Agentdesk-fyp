@@ -12,7 +12,7 @@ import {
 import { FaqSection } from "../components/knowledge/FaqSection";
 import { DocumentSection } from "../components/knowledge/DocumentSection";
 import { SearchSection } from "../components/knowledge/SearchSection";
-import { KnowledgeContentView } from "../app/knowledge/page";
+import { KnowledgeContentView } from "../app/(dashboard)/knowledge/page";
 import { BusinessContext, type BusinessContextType } from "../lib/business/BusinessContext";
 import { ApiClient } from "../lib/api/client";
 import type {
