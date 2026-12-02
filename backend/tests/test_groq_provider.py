@@ -56,6 +56,18 @@ def verify_test_database_isolation():
     yield
 
 
+@pytest.fixture(autouse=True)
+def isolate_groq_settings():
+    """Prevents local .env settings from leaking into GroqProvider unit tests."""
+    fake_settings = MagicMock(spec=Settings)
+    fake_settings.GROQ_API_KEY = None
+    fake_settings.GROQ_MODEL = "llama-3.3-70b-versatile"
+    fake_settings.GROQ_TIMEOUT_SECONDS = 30.0
+    fake_settings.GROQ_MAX_RETRIES = 2
+    with patch("app.providers.llm.groq_provider.get_settings", return_value=fake_settings):
+        yield fake_settings
+
+
 @pytest.fixture
 def mock_httpx_request():
     return httpx.Request("POST", "https://api.groq.com/openai/v1/chat/completions")

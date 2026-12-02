@@ -63,6 +63,7 @@ class GroqProvider(LLMProvider):
         timeout_seconds: Optional[float] = None,
         max_retries: Optional[int] = None,
         client: Optional[AsyncGroq] = None,
+        settings: Optional[Any] = None,
     ) -> None:
         """Initializes the Groq provider adapter.
 
@@ -72,28 +73,29 @@ class GroqProvider(LLMProvider):
             timeout_seconds: Optional request timeout in seconds.
             max_retries: Optional maximum retries for transient errors.
             client: Optional pre-configured AsyncGroq instance (useful for dependency injection and tests).
+            settings: Optional injected settings object. If omitted, resolves via get_settings().
 
         Raises:
             LLMAuthenticationError: If no API key is provided or configured in settings.
         """
-        settings = get_settings()
+        resolved_settings = settings if settings is not None else get_settings()
 
-        self._model_name = model_name or getattr(settings, "GROQ_MODEL", DEFAULT_GROQ_MODEL)
+        self._model_name = model_name or getattr(resolved_settings, "GROQ_MODEL", DEFAULT_GROQ_MODEL)
         self._timeout_seconds = (
             timeout_seconds
             if timeout_seconds is not None
-            else getattr(settings, "GROQ_TIMEOUT_SECONDS", DEFAULT_GROQ_TIMEOUT_SECONDS)
+            else getattr(resolved_settings, "GROQ_TIMEOUT_SECONDS", DEFAULT_GROQ_TIMEOUT_SECONDS)
         )
         self._max_retries = (
             max_retries
             if max_retries is not None
-            else getattr(settings, "GROQ_MAX_RETRIES", DEFAULT_GROQ_MAX_RETRIES)
+            else getattr(resolved_settings, "GROQ_MAX_RETRIES", DEFAULT_GROQ_MAX_RETRIES)
         )
 
         if client is not None:
             self._client = client
         else:
-            resolved_key = api_key or getattr(settings, "GROQ_API_KEY", None)
+            resolved_key = api_key if api_key is not None else getattr(resolved_settings, "GROQ_API_KEY", None)
             if not resolved_key or not resolved_key.strip():
                 raise LLMAuthenticationError(
                     "GROQ_API_KEY is not configured. Please configure GROQ_API_KEY in environment or settings.",

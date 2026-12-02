@@ -134,21 +134,28 @@ class LocalStorageProvider(StorageProvider):
                     # Atomic replace when overwrite is explicitly permitted
                     os.replace(temp_path, target_path)
                 else:
-                    # Atomic no-replace publication via hard link on the same filesystem
+                    # Atomic no-replace publication on the same filesystem:
+                    # - Windows (os.name == "nt"): os.rename() calls MoveFileExW without
+                    #   MOVEFILE_REPLACE_EXISTING, failing atomically with FileExistsError (WinError 183).
+                    # - POSIX: os.link() fails atomically with FileExistsError (EEXIST) without
+                    #   overwriting existing destinations (unlike POSIX os.rename()).
                     try:
-                        os.link(temp_path, target_path)
-                    except FileExistsError:
-                        raise FileExistsError(f"File already exists at storage key: '{key}'")
+                        if os.name == "nt":
+                            os.rename(temp_path, target_path)
+                        else:
+                            os.link(temp_path, target_path)
+                    except FileExistsError as e:
+                        raise FileExistsError(f"File already exists at storage key: '{key}'") from e
                     except OSError as e:
                         # Catch WinError 183 / EEXIST mapped through OSError
                         if getattr(e, "winerror", None) == 183 or getattr(e, "errno", None) == 17:
-                            raise FileExistsError(f"File already exists at storage key: '{key}'")
+                            raise FileExistsError(f"File already exists at storage key: '{key}'") from e
                         raise RuntimeError(
                             f"Atomic publication failed for storage key '{key}': {e}. "
-                            "Local storage requires an operating system and filesystem supporting atomic links."
+                            "Local storage requires an operating system and filesystem supporting atomic no-replace publication."
                         ) from e
                     finally:
-                        # Clean up temporary link after publication or failed link attempt
+                        # Clean up temporary path/link after publication or failed attempt
                         if temp_path.exists():
                             try:
                                 temp_path.unlink()

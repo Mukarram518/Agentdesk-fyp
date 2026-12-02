@@ -81,7 +81,7 @@ def get_llm_provider(
 
     elif selected_type == "groq":
         groq_kwargs: Dict[str, Any] = {
-            "api_key": kwargs.get("api_key") or app_settings.GROQ_API_KEY,
+            "api_key": kwargs["api_key"] if "api_key" in kwargs else app_settings.GROQ_API_KEY,
             "model_name": kwargs.get("model_name") or app_settings.GROQ_MODEL,
             "timeout_seconds": (
                 kwargs.get("timeout_seconds")
@@ -93,6 +93,7 @@ def get_llm_provider(
                 if "max_retries" in kwargs
                 else app_settings.GROQ_MAX_RETRIES
             ),
+            "settings": app_settings,
         }
         if "client" in kwargs:
             groq_kwargs["client"] = kwargs["client"]

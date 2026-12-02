@@ -40,9 +40,14 @@ def verify_test_database_isolation():
 
 @pytest.fixture(autouse=True)
 def clean_factory_cache():
-    """Ensures each test starts and ends with a clean provider cache."""
+    """Ensures each test starts and ends with a clean provider cache and isolated settings."""
     clear_llm_provider_cache()
-    yield
+    isolated_settings = _make_mock_settings(llm_provider="mock", groq_api_key=None)
+    with (
+        patch("app.providers.llm.factory.get_settings", return_value=isolated_settings),
+        patch("app.providers.llm.groq_provider.get_settings", return_value=isolated_settings),
+    ):
+        yield
     clear_llm_provider_cache()
 
 
