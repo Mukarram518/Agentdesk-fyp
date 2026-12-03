@@ -14,7 +14,7 @@ Coordinates the end-to-end multi-agent chat turn:
 import asyncio
 from datetime import datetime, timedelta, timezone
 import logging
-from typing import List, Optional
+from typing import Any, List, Optional
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -283,6 +283,7 @@ class ChatService:
         request: ChatMessageRequest,
         business: Optional[Business] = None,
         user_id: Optional[uuid.UUID] = None,
+        arq_pool: Optional[Any] = None,
     ) -> ChatMessageResponse:
         """Processes a chat turn with distributed locking, idempotency, and transactional safety.
 
@@ -445,6 +446,7 @@ class ChatService:
                 turn_input=turn_input,
                 agent_config=agent_config,
                 business=business,
+                arq_pool=arq_pool,
             )
 
             # 6. Verify Distributed Lock Lease Before Persistence

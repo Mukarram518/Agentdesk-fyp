@@ -583,3 +583,54 @@ async def enforce_internal_widget_embed_config_rate_limit(
         config_error_detail="Internal widget embed-config rate-limit configuration is invalid.",
         redis_client=redis_client,
     )
+
+
+async def enforce_lead_export_rate_limit(
+    user_id: uuid.UUID,
+    business_id: uuid.UUID,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis rate limits on authenticated Lead CSV exports.
+
+    Dimensions (60s window defaults):
+    - Authenticated user (`rate_limit:lead_export:user:{user_id}`, 5/60s)
+    - Verified business tenant (`rate_limit:lead_export:biz:{business_id}`, 15/60s)
+
+    Security guarantees:
+    - Requires canonical `uuid.UUID` user_id and business_id derived strictly from
+      trusted server-side authentication and business membership dependencies.
+    - Uses `MULTI_WINDOW_RATE_LIMIT_LUA` so both limits are checked before either
+      counter is incremented and TTLs are attached atomically.
+    - Fails closed with sanitized HTTP 503 (`Retry-After: 5`) on Redis outage.
+    - Raises HTTP 429 (`Retry-After` from Redis TTL) when exceeded.
+    """
+    if not isinstance(user_id, uuid.UUID) or not isinstance(business_id, uuid.UUID):
+        logger.error("Invalid identity supplied to lead export rate limiter.")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Lead export rate-limit identity is invalid.",
+        )
+
+    current_settings = get_settings()
+    window = current_settings.LEAD_EXPORT_RATE_LIMIT_WINDOW_SECONDS
+
+    rules: List[Tuple[str, int, int]] = [
+        (
+            f"rate_limit:lead_export:user:{user_id}",
+            current_settings.LEAD_EXPORT_RATE_LIMIT_USER,
+            window,
+        ),
+        (
+            f"rate_limit:lead_export:biz:{business_id}",
+            current_settings.LEAD_EXPORT_RATE_LIMIT_BUSINESS,
+            window,
+        ),
+    ]
+
+    await _enforce_atomic_redis_limits(
+        rules=rules,
+        rate_limit_detail="Too many lead export requests. Please try again later.",
+        unavailable_detail="Lead export service temporarily unavailable. Please retry shortly.",
+        config_error_detail="Lead export rate-limit configuration is invalid.",
+        redis_client=redis_client,
+    )

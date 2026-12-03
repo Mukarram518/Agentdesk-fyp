@@ -1808,25 +1808,34 @@ class EmailProvider:
 
 
 
-Example:
+Implemented adapters (`backend/app/providers/email/`):
+
+\* `mock` (`MockEmailProvider`): in-memory capture for automated tests (`ENVIRONMENT=testing` defaults to `mock`).
+\* `console` (`ConsoleEmailProvider`): writes sanitized notification summaries to application logs for local development without external mail dependencies.
+\* `smtp` (`SMTPEmailProvider`): production SMTP adapter executed asynchronously via worker threads with TLS (`STARTTLS` / `SMTP_SSL`) support.
+
+Environment variables (no secrets committed; keep credentials server-side):
 
 
 
 ```text id="f7twlr"
 
-EMAIL\_PROVIDER=...
-
-EMAIL\_API\_KEY=...
-
-EMAIL\_FROM=...
+EMAIL\_PROVIDER=console
+EMAIL\_FROM=
+EMAIL\_SMTP\_HOST=
+EMAIL\_SMTP\_PORT=587
+EMAIL\_SMTP\_USERNAME=
+EMAIL\_SMTP\_PASSWORD=
+EMAIL\_SMTP\_USE\_TLS=true
+EMAIL\_SMTP\_USE\_SSL=false
+EMAIL\_TIMEOUT\_SECONDS=15.0
 
 ```
 
 
 
-Credentials must remain server-side.
-
-
+\* **Development setup:** Set `EMAIL\_PROVIDER=console` (logs sanitized delivery metadata only—zero customer PII or email bodies) or `mock` for unit/integration suites. No SMTP credentials or paid provider keys are required locally.
+\* **Production setup:** `ENVIRONMENT=production` strictly requires an approved real email provider (`EMAIL\_PROVIDER=smtp`) with `EMAIL\_FROM`, `EMAIL\_SMTP\_HOST`, `EMAIL\_SMTP\_PORT`, `EMAIL\_SMTP\_USERNAME`, and `EMAIL\_SMTP\_PASSWORD`. Selecting `mock` or `console` in production is rejected with `EmailConfigurationError`. Credentials never appear in logs or exceptions.
 
 \---
 
@@ -1850,31 +1859,36 @@ LeadAgent collects details (`create\_lead` / `update\_lead`)
 
 &#x20;       v
 
-LeadService validates, scores, saves & commits lead
+LeadService saves Lead + `LeadNotificationOutbox` (`pending`) in ONE DB commit
+
+&#x20;       |
+
+&#x20;       +--(fast path)--> Enqueue `notify\_owner\_new\_lead` (`\_job\_id=notify\_lead:{lead\_id}`)
+
+&#x20;       |
+
+&#x20;       +--(recovery)---> ARQ Cron `recover\_pending\_lead\_notifications` (`FOR UPDATE SKIP LOCKED`)
 
 &#x20;       |
 
 &#x20;       v
 
-LeadService schedules ARQ Owner Notification Job (post-commit)
-
-&#x20;       |
-
-&#x20;       v
-
-Job resolves Business Owner -> EmailProvider (`notified\_at` + idempotency)
+Verify Lead/Business -> Resolve active Owner -> EmailProvider -> Atomic `completed` + `notified\_at`
 
 ```
 
 
 
-The lead record must be persisted even if email delivery fails.
+Durable outbox, recovery, retry, and privacy guarantees (`backend/app/models/lead\_notification\_outbox.py`, `backend/app/repositories/lead\_outbox\_repository.py`, `backend/app/services/lead\_notification\_service.py`, `backend/app/worker/tasks.py`):
 
-
-
-Notification failure must not delete or roll back the committed lead.
-
-`notified\_at` and idempotency controls prevent duplicate notifications, and `send\_owner\_alert` is never exposed as an AI tool.
+\* **Atomic persistence:** When a genuinely new lead is captured, `LeadService.create\_lead` flushes both `Lead` and `LeadNotificationOutbox` (`event\_type="lead\_created"`, `status="pending"`) and commits them in one transaction. Reusing or updating an existing conversation lead never creates another outbox row.
+\* **Outbox status lifecycle:** Events transition cleanly across `pending` -> `processing` (`locked\_at` set) -> `completed` (`processed\_at` + `Lead.notified\_at` stamped), or `permanently\_failed` (permanent target/config failure or `attempts >= 5`). Unique constraint `uq\_outbox\_lead\_event\_type` prevents duplicate `lead\_created` events per lead.
+\* **Recovery workflow:** Even if Redis is down during `LeadService.create\_lead`, the outbox row remains committed in PostgreSQL. Scheduled ARQ cron `recover\_pending\_lead\_notifications` runs at worker startup and every 30s, claiming bounded batches (`batch\_size=20`) via PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED` and recovering stale `processing` locks older than `120s` after worker crashes.
+\* **Retry & exponential backoff:** Transient delivery failures schedule `next\_attempt\_at = now + min(900s, 30s * 2^(attempts-1))` up to `MAX\_OUTBOX\_ATTEMPTS=5`, avoiding infinite retry loops. Permanent errors (missing/invalid owner email, inactive business, invalid production config, exhausted stale crashes) move directly to `permanently\_failed` with sanitized errors (zero customer PII).
+\* **ARQ registration:** `notify\_owner\_new\_lead` (`functions`) and `recover\_pending\_lead\_notifications` (`cron\_jobs`) are registered in `WorkerSettings`.
+\* **Owner & tenant isolation:** Outbox rows carry composite FK `(lead\_id, business\_id) -> leads(id, business\_id)`, and workers resolve recipients strictly from `BusinessMember(role="owner")` joined to active `User.email` records. Customer-provided contact fields are never used as owner recipients.
+\* **Delivery limitation:** Because external SMTP acceptance and PostgreSQL commits span separate systems without distributed 2PC, this architecture guarantees **at-least-once delivery** with durable recovery and strong duplicate guards—not mathematical exactly-once semantics across a crash strictly between remote SMTP acceptance and database commit.
+\* **Local testing:** Start Redis + ARQ worker (`arq app.worker.settings.WorkerSettings`) with `EMAIL\_PROVIDER=console` for privacy-safe console delivery logs, or run `pytest tests/test\_lead\_notifications.py` with `MockEmailProvider` and PostgreSQL outbox recovery tests.
 
 
 

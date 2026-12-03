@@ -38,7 +38,9 @@ from app.worker.settings import WorkerSettings, shutdown, startup
 from app.worker.tasks import (
     BASE_BACKOFF_SECONDS,
     MAX_JOB_TRIES,
+    notify_owner_new_lead,
     process_knowledge_file,
+    recover_pending_lead_notifications,
 )
 from tests.test_document_extractor import create_multipage_pdf_bytes
 
@@ -345,7 +347,7 @@ async def test_worker_startup_fails_when_database_unhealthy():
 
 def test_workersettings_configuration_and_instantiation():
     """12. Verifies WorkerSettings exports correct parameters and instantiates ARQ Worker."""
-    assert WorkerSettings.functions == [process_knowledge_file]
+    assert WorkerSettings.functions == [process_knowledge_file, notify_owner_new_lead]
     assert WorkerSettings.max_jobs == 2
     assert WorkerSettings.job_timeout == 300
     assert WorkerSettings.max_tries == 3
@@ -357,3 +359,10 @@ def test_workersettings_configuration_and_instantiation():
     assert worker is not None
     assert "process_knowledge_file" in worker.functions
     assert worker.functions["process_knowledge_file"].coroutine == process_knowledge_file
+    assert "notify_owner_new_lead" in worker.functions
+    assert worker.functions["notify_owner_new_lead"].coroutine == notify_owner_new_lead
+    assert len(WorkerSettings.cron_jobs) >= 1
+    assert any(
+        job.coroutine == recover_pending_lead_notifications
+        for job in WorkerSettings.cron_jobs
+    )

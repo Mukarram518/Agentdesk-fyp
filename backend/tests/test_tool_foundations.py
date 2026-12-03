@@ -85,16 +85,21 @@ def test_tool_execution_context_is_frozen():
         agent_type=AgentType.CHAT,
         channel=ChannelType.WEB,
         user_id=user_id,
+        conversation_id=biz_id,
     )
 
     assert ctx.business_id == biz_id
     assert ctx.agent_type == AgentType.CHAT
     assert ctx.channel == ChannelType.WEB
     assert ctx.user_id == user_id
+    assert ctx.conversation_id == biz_id
 
     # Attempting to reassign any field must raise FrozenInstanceError
     with pytest.raises(FrozenInstanceError):
         ctx.business_id = uuid.uuid4()  # type: ignore[misc]
+
+    with pytest.raises(FrozenInstanceError):
+        ctx.conversation_id = uuid.uuid4()  # type: ignore[misc]
 
     with pytest.raises(FrozenInstanceError):
         ctx.agent_type = AgentType.LEAD  # type: ignore[misc]

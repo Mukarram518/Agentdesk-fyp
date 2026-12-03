@@ -28,6 +28,12 @@ from app.tools.knowledge_tools import (
     SearchKnowledgeArgs,
     SearchKnowledgeTool,
 )
+from app.tools.lead_tools import (
+    CreateLeadArgs,
+    CreateLeadTool,
+    UpdateLeadArgs,
+    UpdateLeadTool,
+)
 
 __all__ = [
     "BaseTool",
@@ -46,4 +52,8 @@ __all__ = [
     "default_tool_registry",
     "SearchKnowledgeArgs",
     "SearchKnowledgeTool",
+    "CreateLeadArgs",
+    "CreateLeadTool",
+    "UpdateLeadArgs",
+    "UpdateLeadTool",
 ]

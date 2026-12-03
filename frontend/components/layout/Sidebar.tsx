@@ -1,7 +1,8 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { usePathname, useRouter } from "next/navigation";
 import {
   DashboardIcon,
   ConversationsIcon,
@@ -26,16 +27,113 @@ interface SidebarProps {
   onSelectItem?: (item: string) => void;
 }
 
-const navItems = [
-  { id: "dashboard", label: "Dashboard", icon: DashboardIcon },
-  { id: "conversations", label: "Conversations", icon: ConversationsIcon },
-  { id: "leads", label: "Leads", icon: LeadsIcon },
-  { id: "appointments", label: "Appointments", icon: AppointmentsIcon },
-  { id: "knowledge", label: "Knowledge Base", icon: KnowledgeIcon },
-  { id: "agents", label: "AI Agents", icon: AgentsIcon },
-  { id: "analytics", label: "Analytics", icon: AnalyticsIcon },
-  { id: "settings", label: "Settings", icon: SettingsIcon },
+export const navItems = [
+  { id: "dashboard", label: "Dashboard", href: "/" as const, icon: DashboardIcon },
+  { id: "conversations", label: "Conversations", href: undefined, icon: ConversationsIcon },
+  { id: "leads", label: "Leads", href: "/leads" as const, icon: LeadsIcon },
+  { id: "appointments", label: "Appointments", href: undefined, icon: AppointmentsIcon },
+  { id: "knowledge", label: "Knowledge Base", href: "/knowledge" as const, icon: KnowledgeIcon },
+  { id: "agents", label: "AI Agents", href: "/agents" as const, icon: AgentsIcon },
+  { id: "analytics", label: "Analytics", href: undefined, icon: AnalyticsIcon },
+  { id: "settings", label: "Settings", href: undefined, icon: SettingsIcon },
 ];
+
+export interface SidebarNavProps {
+  activeItem?: string;
+  pathname?: string | null;
+  onSelectItem?: (item: string) => void;
+  onClose?: () => void;
+}
+
+export function resolveSidebarActiveItem(
+  activeItem: string | undefined,
+  pathname: string | null | undefined
+): string {
+  if (pathname) {
+    if (pathname === "/leads" || pathname.startsWith("/leads/")) return "leads";
+    if (pathname === "/knowledge" || pathname.startsWith("/knowledge/")) return "knowledge";
+    if (pathname === "/agents" || pathname.startsWith("/agents/")) return "agents";
+    if (pathname === "/") return activeItem || "dashboard";
+  }
+  return activeItem || "dashboard";
+}
+
+export function SidebarNav({
+  activeItem,
+  pathname,
+  onSelectItem,
+  onClose,
+}: SidebarNavProps) {
+  const effectiveActive = resolveSidebarActiveItem(activeItem, pathname);
+
+  return (
+    <nav className="flex-1 px-3 py-2 space-y-1 overflow-y-auto" aria-label="Dashboard navigation">
+      <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-text">
+        Navigation
+      </div>
+      {navItems.map((item) => {
+        const Icon = item.icon;
+        const isActive = effectiveActive === item.id;
+        const itemClasses = cn(
+          "w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition duration-150 group text-left focus:outline-none focus:ring-2 focus:ring-cherry/30",
+          isActive
+            ? "bg-cherry-light text-cherry font-medium border border-cherry/30 shadow-xs"
+            : "text-secondary-text hover:text-main-text hover:bg-cherry-soft"
+        );
+        const content = (
+          <>
+            <Icon
+              className={cn(
+                "w-4 h-4 transition-colors",
+                isActive
+                  ? "text-cherry"
+                  : "text-muted-text group-hover:text-secondary-text"
+              )}
+            />
+            <span className="flex-1 truncate">{item.label}</span>
+            {item.id === "dashboard" && (
+              <span className="w-1.5 h-1.5 rounded-full bg-cherry" />
+            )}
+          </>
+        );
+
+        if (item.href) {
+          return (
+            <Link
+              key={item.id}
+              id={`nav-${item.id}`}
+              href={item.href}
+              aria-current={isActive ? "page" : undefined}
+              onClick={() => {
+                onSelectItem?.(item.id);
+                onClose?.();
+              }}
+              className={itemClasses}
+            >
+              {content}
+            </Link>
+          );
+        }
+
+        return (
+          <button
+            key={item.id}
+            id={`nav-${item.id}`}
+            type="button"
+            aria-current={isActive ? "page" : undefined}
+            onClick={() => {
+              onSelectItem?.(item.id);
+              onClose?.();
+            }}
+            className={itemClasses}
+          >
+            {content}
+          </button>
+        );
+      })}
+    </nav>
+  );
+}
 
 export function Sidebar({
   isOpen,
@@ -44,6 +142,7 @@ export function Sidebar({
   onSelectItem,
 }: SidebarProps) {
   const router = useRouter();
+  const pathname = usePathname();
   const { user, logout } = useAuth();
   const { currentBusiness, isLoadingBusiness, businessError } = useBusiness();
   const [systemOnline, setSystemOnline] = useState<boolean | null>(null);
@@ -183,51 +282,12 @@ export function Sidebar({
         </div>
 
         {/* Navigation Items */}
-        <nav className="flex-1 px-3 py-2 space-y-1 overflow-y-auto">
-          <div className="px-3 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-text">
-            Navigation
-          </div>
-          {navItems.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeItem === item.id;
-            return (
-              <button
-                key={item.id}
-                id={`nav-${item.id}`}
-                onClick={() => {
-                  onSelectItem?.(item.id);
-                  onClose();
-                  if (item.id === "dashboard") {
-                    router.push("/");
-                  } else if (item.id === "agents") {
-                    router.push("/agents");
-                  } else if (item.id === "knowledge") {
-                    router.push("/knowledge");
-                  }
-                }}
-                className={cn(
-                  "w-full flex items-center gap-3 px-3 py-2 rounded-lg text-xs font-medium transition duration-150 group text-left",
-                  isActive
-                    ? "bg-cherry-light text-cherry font-medium border border-cherry/30 shadow-xs"
-                    : "text-secondary-text hover:text-main-text hover:bg-cherry-soft"
-                )}
-              >
-                <Icon
-                  className={cn(
-                    "w-4 h-4 transition-colors",
-                    isActive
-                      ? "text-cherry"
-                      : "text-muted-text group-hover:text-secondary-text"
-                  )}
-                />
-                <span className="flex-1 truncate">{item.label}</span>
-                {item.id === "dashboard" && (
-                  <span className="w-1.5 h-1.5 rounded-full bg-cherry" />
-                )}
-              </button>
-            );
-          })}
-        </nav>
+        <SidebarNav
+          activeItem={activeItem}
+          pathname={pathname}
+          onSelectItem={onSelectItem}
+          onClose={onClose}
+        />
 
         {/* Operational Status & Owner Profile */}
         <div className="p-3 border-t border-border-main space-y-2">

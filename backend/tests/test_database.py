@@ -120,6 +120,8 @@ def test_alembic_migration_configuration():
         "0009_web_chat_hardening",
         "0010_agent_config_schema",
         "0011_public_widget_identity",
+        "0012_leads_table",
+        "0013_lead_notification_outbox",
     )
 
 
@@ -195,5 +197,7 @@ def test_alembic_accepts_test_database_in_testing_mode():
             "0009_web_chat_hardening",
             "0010_agent_config_schema",
             "0011_public_widget_identity",
+            "0012_leads_table",
+            "0013_lead_notification_outbox",
         )
     )

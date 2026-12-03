@@ -31,6 +31,14 @@ import type {
   KnowledgeFileListResponse,
   ListFilesParams,
 } from "@/types/knowledge";
+import type {
+  Lead,
+  LeadFilters,
+  LeadListResponse,
+  LeadStatusUpdate,
+  LeadExportParameters,
+  LeadExportResult,
+} from "@/types/leads";
 import {
   ApiHttpError,
   ApiNetworkError,
@@ -68,6 +76,86 @@ export type {
   KnowledgeFileListResponse,
   ListFilesParams,
 } from "@/types/knowledge";
+export type {
+  Lead,
+  LeadStatus,
+  LeadScore,
+  LeadSortField,
+  SortOrder,
+  LeadFilters,
+  LeadListResponse,
+  LeadStatusUpdate,
+  LeadExportParameters,
+  LeadExportResult,
+} from "@/types/leads";
+
+export const DEFAULT_CSV_EXPORT_FILENAME = "leads.csv";
+
+/**
+ * Parses a safe download filename from a Content-Disposition header.
+ * Falls back to `leads.csv` when missing or unsafe.
+ */
+export function parseContentDispositionFilename(
+  headerValue: string | null | undefined,
+  fallback = DEFAULT_CSV_EXPORT_FILENAME
+): string {
+  if (!headerValue || typeof headerValue !== "string") {
+    return fallback;
+  }
+
+  let rawFilename: string | null = null;
+
+  // Prefer RFC 5987 filename*=UTF-8''... if present
+  const extMatch = headerValue.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')?([^;\r\n]+)/i);
+  if (extMatch && extMatch[1]) {
+    const candidate = extMatch[1].trim().replace(/^["']|["']$/g, "");
+    try {
+      rawFilename = decodeURIComponent(candidate);
+    } catch {
+      rawFilename = candidate;
+    }
+  }
+
+  if (!rawFilename) {
+    const plainMatch = headerValue.match(/filename\s*=\s*"([^"\r\n]+)"|filename\s*=\s*([^;\r\n]+)/i);
+    rawFilename = (plainMatch?.[1] || plainMatch?.[2] || "").trim();
+  }
+
+  if (!rawFilename) {
+    return fallback;
+  }
+
+  // Strip directory traversal and control characters while keeping valid filename
+  const basename = rawFilename
+    .replace(/[\x00-\x1f\x7f"']/g, "")
+    .replace(/.*[\\/]/, "")
+    .trim();
+
+  if (!basename || basename === "." || basename === "..") {
+    return fallback;
+  }
+
+  return basename;
+}
+
+/**
+ * Extracts only supported Lead export filter and sort fields, removing pagination.
+ */
+export function buildLeadExportQueryParams(
+  filters?: LeadExportParameters | LeadFilters
+): Record<string, string | undefined> | undefined {
+  if (!filters) {
+    return undefined;
+  }
+  return {
+    status: filters.status ?? undefined,
+    score: filters.score ?? undefined,
+    date_from: filters.date_from ?? undefined,
+    date_to: filters.date_to ?? undefined,
+    sort: filters.sort ?? undefined,
+    order: filters.order ?? undefined,
+  };
+}
 
 export const DEFAULT_BASE_URL = "http://localhost:8000";
 const DEFAULT_TIMEOUT_MS = 15000;
@@ -101,9 +189,9 @@ export class ApiClient {
   }
 
   /**
-   * Executes a typed HTTP request against the backend.
+   * Executes a fetch request with URL params, credentials, timeout, and HTTP error mapping.
    */
-  async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  private async executeFetch(path: string, options: RequestOptions = {}): Promise<Response> {
     const {
       method = "GET",
       params,
@@ -191,6 +279,15 @@ export class ApiClient {
       throw new ApiHttpError(response.status, response.statusText, errorData);
     }
 
+    return response;
+  }
+
+  /**
+   * Executes a typed JSON HTTP request against the backend.
+   */
+  async request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+    const response = await this.executeFetch(path, options);
+
     // Return empty result for 204 No Content
     if (response.status === 204) {
       return {} as T;
@@ -205,6 +302,29 @@ export class ApiClient {
         err instanceof Error ? err.message : String(err)
       );
     }
+  }
+
+  /**
+   * Executes a binary/Blob GET request while preserving shared error, auth, and timeout handling.
+   */
+  async getBlob(
+    path: string,
+    options: Omit<RequestOptions, "method" | "body"> = {}
+  ): Promise<{ blob: Blob; headers: Headers; status: number }> {
+    const response = await this.executeFetch(path, {
+      ...options,
+      method: "GET",
+      headers: {
+        Accept: "text/csv, application/json",
+        ...(options.headers || {}),
+      },
+    });
+    const blob = await response.blob();
+    return {
+      blob,
+      headers: response.headers,
+      status: response.status,
+    };
   }
 
   // Convenience HTTP methods
@@ -361,6 +481,66 @@ export class ApiClient {
 
   async deleteKnowledgeFile(fileId: string): Promise<void> {
     return this.delete<void>(`/api/v1/knowledge/files/${fileId}`);
+  }
+
+  // Lead Inbox & CSV Export API methods (Phase 8.5)
+  async listLeads(filters?: LeadFilters): Promise<LeadListResponse> {
+    const queryParams = filters
+      ? {
+          status: filters.status ?? undefined,
+          score: filters.score ?? undefined,
+          date_from: filters.date_from ?? undefined,
+          date_to: filters.date_to ?? undefined,
+          sort: filters.sort ?? undefined,
+          order: filters.order ?? undefined,
+          limit: filters.limit ?? undefined,
+          offset: filters.offset ?? undefined,
+        }
+      : undefined;
+    return this.get<LeadListResponse>("/api/v1/leads", {
+      params: queryParams,
+      cache: "no-store",
+    });
+  }
+
+  async getLead(leadId: string): Promise<Lead> {
+    const cleanId = leadId.trim();
+    if (!cleanId) {
+      throw new Error("A valid leadId is required.");
+    }
+    return this.get<Lead>(`/api/v1/leads/${encodeURIComponent(cleanId)}`, {
+      cache: "no-store",
+    });
+  }
+
+  async updateLeadStatus(leadId: string, payload: LeadStatusUpdate): Promise<Lead> {
+    const cleanId = leadId.trim();
+    if (!cleanId) {
+      throw new Error("A valid leadId is required.");
+    }
+    return this.patch<Lead>(
+      `/api/v1/leads/${encodeURIComponent(cleanId)}`,
+      { status: payload.status }
+    );
+  }
+
+  async exportLeads(
+    filters?: LeadExportParameters | LeadFilters
+  ): Promise<LeadExportResult> {
+    const { blob, headers } = await this.getBlob("/api/v1/leads/export", {
+      params: buildLeadExportQueryParams(filters),
+      cache: "no-store",
+    });
+    const filename = parseContentDispositionFilename(
+      headers.get("content-disposition"),
+      DEFAULT_CSV_EXPORT_FILENAME
+    );
+    const contentType = headers.get("content-type") || "text/csv; charset=utf-8";
+    return {
+      blob,
+      filename,
+      contentType,
+    };
   }
 }
 

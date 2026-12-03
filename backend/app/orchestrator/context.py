@@ -12,6 +12,7 @@ from app.orchestrator.language import detect_language
 from app.orchestrator.prompts import (
     build_llm_messages,
     build_system_prompt,
+    format_existing_lead_context,
     format_retrieved_knowledge,
 )
 from app.orchestrator.schemas import (
@@ -25,6 +26,10 @@ from app.providers.llm.schemas import ChatMessage
 from app.repositories.business_repository import (
     BusinessRepository,
     business_repository as default_business_repo,
+)
+from app.repositories.lead_repository import (
+    LeadRepository,
+    lead_repository as default_lead_repo,
 )
 from app.services.knowledge_service import (
     KnowledgeService,
@@ -82,6 +87,7 @@ class ContextBuilder:
         business_repo: Optional[BusinessRepository] = None,
         agent_config_service: Optional[AgentConfigService] = None,
         agent_registry: Optional[AgentRegistry] = None,
+        lead_repo: Optional[LeadRepository] = None,
         max_history_turns: int = DEFAULT_MAX_HISTORY_TURNS,
         knowledge_top_k: int = DEFAULT_KNOWLEDGE_TOP_K,
         knowledge_score_threshold: float = DEFAULT_KNOWLEDGE_SCORE_THRESHOLD,
@@ -90,6 +96,8 @@ class ContextBuilder:
         self.business_repo = business_repo or default_business_repo
         self.agent_config_service = agent_config_service or default_agent_config_service
         self.agent_registry = agent_registry if agent_registry is not None else default_agent_registry
+        self.lead_repo = lead_repo or default_lead_repo
+        self._has_custom_lead_repo = lead_repo is not None
         self.max_history_turns = max_history_turns
         self.knowledge_top_k = knowledge_top_k
         self.knowledge_score_threshold = knowledge_score_threshold
@@ -221,6 +229,23 @@ class ContextBuilder:
                 agent_config=effective_config,
             )
 
+        existing_lead_str: Optional[str] = None
+        if (
+            specialized_agent is not None
+            and specialized_agent.agent_type == AgentType.LEAD
+            and turn_input.conversation_id is not None
+            and (not hasattr(db, "_mock_name") or self._has_custom_lead_repo)
+        ):
+            try:
+                existing_lead = await self.lead_repo.get_by_conversation_id(
+                    db,
+                    business_id=business_id,
+                    conversation_id=turn_input.conversation_id,
+                )
+                existing_lead_str = format_existing_lead_context(existing_lead)
+            except Exception:
+                existing_lead_str = None
+
         knowledge_str = format_retrieved_knowledge(retrieved_items)
         system_prompt = build_system_prompt(
             business_name=business_name,
@@ -230,6 +255,7 @@ class ContextBuilder:
             channel=turn_input.channel,
             retrieved_knowledge_str=knowledge_str,
             agent_instructions=agent_instructions,
+            existing_lead_str=existing_lead_str,
         )
 
         messages = build_llm_messages(

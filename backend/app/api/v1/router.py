@@ -6,6 +6,7 @@ from app.api.v1.auth import router as auth_router
 from app.api.v1.business import router as business_router
 from app.api.v1.knowledge import router as knowledge_router
 from app.api.v1.agents import router as agents_router
+from app.api.v1.leads import router as leads_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.internal_widget import router as internal_widget_router
 
@@ -25,6 +26,9 @@ api_v1_router.include_router(knowledge_router, prefix="/knowledge", tags=["Knowl
 
 # Mount agent configuration routes under v1 (/api/v1/agents)
 api_v1_router.include_router(agents_router, prefix="/agents", tags=["Agents"])
+
+# Mount Lead Inbox and CSV export routes under v1 (/api/v1/leads)
+api_v1_router.include_router(leads_router, prefix="/leads", tags=["Leads"])
 
 # Mount web chat routes under v1 (/api/v1/chat)
 api_v1_router.include_router(chat_router, prefix="/chat", tags=["Chat"])

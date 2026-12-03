@@ -30,18 +30,27 @@ KNOWLEDGE_SEARCH_DIRECTIVE_REGEX = re.compile(
 )
 
 # 1. Lead / Buying Intent Patterns (English, Roman Urdu, Native Urdu)
-# Checked before appointment so fee/cost inquiries (e.g., 'consultation fee') route to Lead
+# Checked before appointment so fee/cost/callback inquiries (e.g., 'consultation fee', 'call me') route to Lead
 LEAD_REGEX = re.compile(
     r"\b(?:"
-    # English
+    # English buying & pricing
     r"buy|buying|purchase|purchasing|price|pricing|cost|costs|package|packages|quote|quotation|hire|order|ordering|fee|fees|charges|rate|rates|"
-    r"how\s+much\b|"
+    r"how\s+much|"
+    r"interested\s+in\s+(?:buying|purchasing|ordering|getting|signing\s+up|your\s+(?:services?|products?|packages?|plans?)|this)|"
+    # English explicit contact, callback, reach-out & follow-up forwarding requests
+    r"please\s+contact\s+me|(?:have\s+(?:someone|the\s+team|your\s+team|the\s+shop|staff)\s+)?contact\s+me|"
+    r"reach\s+out(?:\s+to\s+me)?|get\s+in\s+touch(?:\s+with\s+me)?|follow\s+up(?:\s+with\s+me)?|"
+    r"call\s+me(?:\s+back)?|call\s+back|"
+    r"forward\s+my\s+(?:email|e-mail|phone|number|contact(?:\s+(?:details|info|information))?|details|info|information|inquiry|enquiry|request|message)|"
+    r"(?:pass\s+(?:along\s+|on\s+)?|share\s+)my\s+(?:email|e-mail|phone|number|contact(?:\s+(?:details|info|information))?|details|inquiry|enquiry|request)|"
     # Roman Urdu
     r"kharidna|kharidne|kharid|keemat|qimat|dam|daam|"
-    r"price\s+kya|cost\s+kitni|charges\s+kya|fee\s+kitni|fees\s+kitni|rate\s+kya"
+    r"price\s+kya|cost\s+kitni|charges\s+kya|fee\s+kitni|fees\s+kitni|rate\s+kya|"
+    r"rabta\s+(?:karein|karen|karna|karo|kijiye)|mujhse\s+rabta|mujhe\s+(?:call|contact)"
     r")\b|"
     # Native Urdu script
-    r"[\u0600-\u06FF]*(?:خریدنا|خریداری|قیمت|قیمتیں|نرخ|پیکیج|پیکج|پیکیجز|چارجز|فیس|آرڈر)[\u0600-\u06FF]*",
+    r"[\u0600-\u06FF]*(?:خریدنا|خریداری|قیمت|قیمتیں|نرخ|پیکیج|پیکج|پیکیجز|چارجز|فیس|آرڈر)[\u0600-\u06FF]*|"
+    r"مجھ\s*سے\s*رابطہ|مجھے\s*کال\s*کریں|رابطہ\s*کریں",
     re.IGNORECASE,
 )
 

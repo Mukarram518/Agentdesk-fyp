@@ -8,7 +8,7 @@ Provides the foundational contract for all controlled tools exposed to AI agents
 """
 
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, time
 import enum
 import json
@@ -80,7 +80,7 @@ class ToolExecutionContext:
     """Server-verified, strictly immutable execution context for tool invocations.
 
     Guarantees:
-    - business_id, agent_type, channel, and user_id are strictly frozen.
+    - business_id, conversation_id, agent_type, channel, and user_id are strictly frozen.
     - Zero open-ended mutable collections (lists/dicts) are attached.
     - The AsyncSession reference is frozen on the dataclass (though the underlying
       SQLAlchemy session manages its own database connection state).
@@ -91,6 +91,8 @@ class ToolExecutionContext:
     agent_type: AgentType
     channel: ChannelType
     user_id: Optional[uuid.UUID] = None
+    conversation_id: Optional[uuid.UUID] = None
+    arq_pool: Optional[Any] = field(default=None, repr=False, compare=False)
 
 
 @dataclass

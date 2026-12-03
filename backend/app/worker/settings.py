@@ -2,12 +2,19 @@
 
 from typing import Any, Dict
 
+from arq import cron
+
 from app.core.arq import get_arq_redis_settings
 from app.core.database import async_session_factory, check_database_health, close_database
 from app.core.logging import logger
 from app.providers.embeddings import get_embedding_provider
+from app.providers.email import EmailConfigurationError, get_email_provider
 from app.providers.storage import get_storage_provider
-from app.worker.tasks import process_knowledge_file
+from app.worker.tasks import (
+    notify_owner_new_lead,
+    process_knowledge_file,
+    recover_pending_lead_notifications,
+)
 
 
 async def startup(ctx: Dict[str, Any]) -> None:
@@ -44,6 +51,15 @@ async def startup(ctx: Dict[str, Any]) -> None:
         logger.critical(f"ARQ worker startup aborted: Embedding provider initialization failed: {exc}")
         raise RuntimeError(f"Embedding provider is unavailable for ARQ worker: {exc}") from exc
 
+    # 4. Initialize Email provider (non-fatal if omitted so document tasks remain available)
+    try:
+        ctx["email_provider"] = get_email_provider()
+    except EmailConfigurationError as exc:
+        logger.warning(
+            f"ARQ worker email provider not pre-initialized: {exc.message}. "
+            "Lead email notifications will fail safely until EMAIL_* settings are configured."
+        )
+
     logger.info("AgentDesk ARQ worker process initialized successfully with all dependencies.")
 
 
@@ -66,7 +82,15 @@ class WorkerSettings:
     - Uses approved application Redis connection settings.
     """
 
-    functions = [process_knowledge_file]
+    functions = [process_knowledge_file, notify_owner_new_lead]
+    cron_jobs = [
+        cron(
+            recover_pending_lead_notifications,
+            second={0, 30},
+            run_at_startup=True,
+            unique=True,
+        ),
+    ]
     on_startup = startup
     on_shutdown = shutdown
     redis_settings = get_arq_redis_settings()

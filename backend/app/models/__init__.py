@@ -36,6 +36,20 @@ from app.models.agent_config import (  # noqa: E402
     DEFAULT_LANGUAGE_PRIORITY,
     DEFAULT_TONE,
 )
+from app.models.lead import (  # noqa: E402
+    Lead,
+    LeadScore,
+    LeadStatus,
+    VALID_LEAD_SCORES,
+    VALID_LEAD_STATUSES,
+)
+from app.models.lead_notification_outbox import (  # noqa: E402
+    LeadNotificationOutbox,
+    OutboxEventType,
+    OutboxStatus,
+    VALID_OUTBOX_EVENT_TYPES,
+    VALID_OUTBOX_STATUSES,
+)
 
 __all__ = [
     "Base",
@@ -58,4 +72,14 @@ __all__ = [
     "AgentConfig",
     "DEFAULT_LANGUAGE_PRIORITY",
     "DEFAULT_TONE",
+    "Lead",
+    "LeadScore",
+    "LeadStatus",
+    "VALID_LEAD_SCORES",
+    "VALID_LEAD_STATUSES",
+    "LeadNotificationOutbox",
+    "OutboxEventType",
+    "OutboxStatus",
+    "VALID_OUTBOX_EVENT_TYPES",
+    "VALID_OUTBOX_STATUSES",
 ]

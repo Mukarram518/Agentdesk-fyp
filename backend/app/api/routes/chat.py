@@ -384,12 +384,14 @@ async def send_chat_message(
     )
 
     try:
+        arq_pool = getattr(request.app.state, "arq_pool", None)
         response = await service.handle_chat_turn(
             db=db,
             business_id=business.id,
             request=payload,
             business=business,
             user_id=verified_user_id,
+            arq_pool=arq_pool,
         )
         return response
     except ChatDisabledError as exc:

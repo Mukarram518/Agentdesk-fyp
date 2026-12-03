@@ -160,6 +160,9 @@ class Settings(BaseSettings):
     CHAT_PREVIEW_RATE_LIMIT_USER: int = Field(default=10, gt=0)
     CHAT_PREVIEW_RATE_LIMIT_BUSINESS: int = Field(default=30, gt=0)
     CHAT_PREVIEW_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
+    LEAD_EXPORT_RATE_LIMIT_USER: int = Field(default=5, gt=0)
+    LEAD_EXPORT_RATE_LIMIT_BUSINESS: int = Field(default=15, gt=0)
+    LEAD_EXPORT_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
     TRUSTED_PROXY_IPS: Union[List[str], str] = []  # Explicit proxy IPs/CIDRs allowed to supply X-Forwarded-For
 
     @field_validator("TRUSTED_PROXY_IPS", mode="before")
@@ -201,6 +204,17 @@ class Settings(BaseSettings):
     # AI Orchestrator Tool Execution Loop Settings (Phase 6C)
     MAX_TOOL_ITERATIONS: int = 3
     MAX_TOTAL_TOOL_CALLS: int = 5
+
+    # Email Notification Provider Settings (Phase 8.4)
+    EMAIL_PROVIDER: str = "mock"
+    EMAIL_FROM: Union[str, None] = None
+    EMAIL_SMTP_HOST: Union[str, None] = None
+    EMAIL_SMTP_PORT: int = 587
+    EMAIL_SMTP_USERNAME: Union[str, None] = None
+    EMAIL_SMTP_PASSWORD: Union[SecretStr, None] = None
+    EMAIL_SMTP_USE_TLS: bool = True
+    EMAIL_SMTP_USE_SSL: bool = False
+    EMAIL_TIMEOUT_SECONDS: float = 15.0
 
 
 @lru_cache()

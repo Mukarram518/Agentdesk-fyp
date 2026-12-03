@@ -21,9 +21,9 @@ from app.models import Base
 # access to the values within the .ini file in use.
 config = context.config
 
-# Interpret the config file for Python logging.
+# Interpret the config file for Python logging without disabling existing app loggers.
 if config.config_file_name is not None:
-    fileConfig(config.config_file_name)
+    fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 # Dynamically set sqlalchemy.url from application settings (no hardcoded secrets)
 settings = get_settings()

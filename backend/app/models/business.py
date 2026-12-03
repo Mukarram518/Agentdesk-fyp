@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     from app.models.knowledge import KnowledgeBaseEntry
     from app.models.conversation import Conversation
     from app.models.agent_config import AgentConfig
+    from app.models.lead import Lead
 
 
 class Business(Base):
@@ -105,6 +106,11 @@ class Business(Base):
         "AgentConfig",
         back_populates="business",
         uselist=False,
+        cascade="all, delete-orphan",
+    )
+    leads: Mapped[List["Lead"]] = relationship(
+        "Lead",
+        back_populates="business",
         cascade="all, delete-orphan",
     )
 

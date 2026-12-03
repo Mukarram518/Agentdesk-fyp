@@ -111,7 +111,11 @@ def test_migration_0011_chain_and_definition():
     rev_0011 = script.get_revision("0011_public_widget_identity")
     assert rev_0011 is not None
     assert rev_0011.down_revision == "0010_agent_config_schema"
-    assert script.get_current_head() == "0011_public_widget_identity"
+    assert script.get_current_head() in (
+        "0011_public_widget_identity",
+        "0012_leads_table",
+        "0013_lead_notification_outbox",
+    )
 
     mig_path = os.path.join(backend_dir, "alembic", "versions", "0011_public_widget_identity.py")
     spec = importlib.util.spec_from_file_location("migration_0011", mig_path)

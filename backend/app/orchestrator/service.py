@@ -2,6 +2,7 @@
 
 import json
 import logging
+import re
 from typing import Any, Dict, List, Optional, Set
 import uuid
 
@@ -71,6 +72,91 @@ FALLBACK_RESPONSES = {
 }
 
 
+LEAD_ACTION_TOOL_NAMES: Set[str] = {"create_lead", "update_lead"}
+
+UNCONFIRMED_LEAD_DISABLED_RESPONSES = {
+    LanguageCode.EN: (
+        "Automated lead capture and follow-up forwarding are currently disabled for this assistant, "
+        "so I cannot save or forward your contact details or request to the team. "
+        "Please contact the business directly so they can assist you."
+    ),
+    LanguageCode.UR: (
+        "اس اسسٹنٹ کے لیے خودکار لیڈ کیپچر اور فالو اپ فارورڈنگ فی الحال غیر فعال ہے، "
+        "اس لیے میں آپ کی رابطے کی تفصیلات یا درخواست ٹیم تک محفوظ یا آگے نہیں بھیج سکتا۔ "
+        "براہ کرم مدد کے لیے کاروبار سے براہ راست رابطہ کریں۔"
+    ),
+    LanguageCode.MIXED: (
+        "Is assistant ke liye automated lead capture aur follow-up forwarding abhi band hai, "
+        "is liye main aap ki contact details ya request team ko save ya forward nahi kar sakta. "
+        "Barah-e-karam madad ke liye business se direct rabta karein."
+    ),
+}
+
+UNCONFIRMED_LEAD_FAILED_RESPONSES = {
+    LanguageCode.EN: (
+        "I was not able to save or forward your contact details to our team yet, so your inquiry has not been recorded. "
+        "Please share a valid phone number or email address along with what you need, or contact the business directly."
+    ),
+    LanguageCode.UR: (
+        "میں ابھی آپ کی رابطے کی تفصیلات ٹیم تک محفوظ یا آگے نہیں بھیج سکا، اس لیے آپ کی درخواست ریکارڈ نہیں ہوئی۔ "
+        "براہ کرم اپنا درست فون نمبر یا ای میل اور ضرورت کی تفصیل فراہم کریں، یا کاروبار سے براہ راست رابطہ کریں۔"
+    ),
+    LanguageCode.MIXED: (
+        "Main abhi aap ki contact details team ko save ya forward nahi kar saka, is liye aap ki inquiry record nahi hui. "
+        "Barah-e-karam apna sahih phone number ya email aur apni zaroorat batayein, ya business se direct rabta karein."
+    ),
+}
+
+_NEGATED_LEAD_ACTION_REGEX = re.compile(
+    r"\b(?:cannot|can't|couldn't|could\s+not|unable\s+to|not\s+able\s+to|won't|will\s+not|"
+    r"didn't|did\s+not|haven't|have\s+not|hasn't|has\s+not|don't|do\s+not|never)\s+"
+    r"(?:be\s+able\s+to\s+)?"
+    r"(?:forward(?:ed)?|pass(?:ed)?|send|sent|share(?:d)?|save(?:d)?|record(?:ed)?|log(?:ged)?|submit(?:ted)?|notif(?:y|ied)|alert(?:ed)?)\b",
+    re.IGNORECASE,
+)
+
+_LEAD_ACTION_CLAIM_PATTERNS = (
+    re.compile(
+        r"\b(?:i(?:'ll|'ve|'m\s+going\s+to|\s+will|\s+have|\s+did|\s+just)|we(?:'ll|'ve|\s+will|\s+have)|let\s+me)\s+"
+        r"(?:also\s+)?"
+        r"(?:forward(?:ed)?|pass(?:ed)?\s+(?:along|on)|sent|send|shar(?:e|ed)|sav(?:e|ed)|record(?:ed)?|log(?:ged)?|submit(?:ted)?|not(?:e|ed)\s+down|notif(?:y|ied)|alert(?:ed)?)\s+"
+        r"(?:your|this|these)\s+"
+        r"(?:e-?mail(?:\s+address)?|phone(?:\s+number)?|number|contact(?:\s+(?:details|info|information))?|details|info(?:rmation)?|inquiry|enquiry|request|message|lead)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:i(?:'ll|'ve|'m\s+going\s+to|\s+will|\s+have)|we(?:'ll|'ve|\s+will|\s+have)|let\s+me)\s+"
+        r"(?:notif(?:y|ied)|alert(?:ed)?|inform(?:ed)?|forward(?:\s+it|\s+this|\s+that)?\s+to|pass(?:\s+it|\s+this|\s+that)?\s+(?:along|on)\s+to|send(?:\s+it|\s+this|\s+that)?\s+to)\s+"
+        r"(?:the\s+|our\s+)?(?:[a-z0-9'\-]+\s+){0,3}(?:team|staff|business|shop|store|clinic|office|owner|representative)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\byour\s+(?:e-?mail(?:\s+address)?|phone(?:\s+number)?|number|contact(?:\s+(?:details|info|information))?|details|info(?:rmation)?|inquiry|enquiry|request|lead)\s+"
+        r"(?:has|have)\s+been\s+"
+        r"(?:saved|forwarded|recorded|logged|sent|submitted|shared|passed\s+(?:along|on)|received\s+by\s+(?:the|our)\s+(?:team|staff|business))\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:the|our)\s+(?:[a-z0-9'\-]+\s+){0,3}(?:team|staff|business|shop|store|clinic|owner)\s+"
+        r"(?:will|shall)\s+(?:reach\s+out|contact\s+you|get\s+in\s+touch|follow\s+up)\b",
+        re.IGNORECASE,
+    ),
+)
+
+
+def _contains_unconfirmed_lead_action_claim(text: str) -> bool:
+    """Returns True if text claims customer details/inquiries were or will be saved/forwarded."""
+    if not text or not text.strip():
+        return False
+    for sentence in re.split(r"[.!?\n]+", text):
+        cleaned = sentence.strip()
+        if not cleaned or _NEGATED_LEAD_ACTION_REGEX.search(cleaned):
+            continue
+        if any(pattern.search(cleaned) for pattern in _LEAD_ACTION_CLAIM_PATTERNS):
+            return True
+    return False
+
+
 class AIOrchestrator:
     """Central AI coordination engine for AgentDesk multi-agent platform.
 
@@ -137,6 +223,7 @@ class AIOrchestrator:
         turn_input: AgentTurnInput,
         agent_config: Optional[AgentConfig] = None,
         business: Optional[Business] = None,
+        arq_pool: Optional[Any] = None,
     ) -> AgentTurnOutput:
         """Processes a single conversational turn through the AI orchestration pipeline.
 
@@ -246,6 +333,8 @@ class AIOrchestrator:
             agent_type=agent,
             channel=turn_input.channel,
             user_id=turn_input.user_id,
+            conversation_id=turn_input.conversation_id,
+            arq_pool=arq_pool,
         )
 
         # 8. Multi-Turn Tool Execution Loop (Phase 6C)
@@ -260,6 +349,8 @@ class AIOrchestrator:
         iteration: int = 0
         iteration_limit_reached: bool = False
         tool_limit_reached: bool = False
+        confirmed_lead_action: bool = False
+        had_failed_lead_tool: bool = False
         final_response_text: str = ""
         last_response: Optional[LLMResponse] = None
 
@@ -563,8 +654,12 @@ class AIOrchestrator:
                     )
                     continue
 
+                is_lead_tool = tool_call.function.name in LEAD_ACTION_TOOL_NAMES
+
                 if defect == "missing_args":
                     logger.warning(f"Tool call missing arguments rejected: tool='{tool_call.function.name}'")
+                    if is_lead_tool:
+                        had_failed_lead_tool = True
                     conversation_messages.append(
                         ChatMessage.tool_result(
                             tool_call_id=tool_call.id,
@@ -579,6 +674,8 @@ class AIOrchestrator:
                     logger.warning(
                         f"Unauthorized tool requested: '{tool_call.function.name}' for agent '{agent.value}'"
                     )
+                    if is_lead_tool:
+                        had_failed_lead_tool = True
                     conversation_messages.append(
                         ChatMessage.tool_result(
                             tool_call_id=tool_call.id,
@@ -590,6 +687,8 @@ class AIOrchestrator:
 
                 # Malformed / non-object JSON arguments check
                 if defect == "malformed_args":
+                    if is_lead_tool:
+                        had_failed_lead_tool = True
                     conversation_messages.append(
                         ChatMessage.tool_result(
                             tool_call_id=tool_call.id,
@@ -611,6 +710,8 @@ class AIOrchestrator:
                         f"Unhandled exception executing tool '{tool_call.function.name}': {exec_err}",
                         exc_info=True,
                     )
+                    if is_lead_tool:
+                        had_failed_lead_tool = True
                     conversation_messages.append(
                         ChatMessage.tool_result(
                             tool_call_id=tool_call.id,
@@ -619,6 +720,18 @@ class AIOrchestrator:
                         )
                     )
                     continue
+
+                # Track verified backend lead persistence signal before formatting response
+                if is_lead_tool:
+                    lead_id = (
+                        tool_result.data.get("lead_id")
+                        if isinstance(tool_result.data, dict)
+                        else None
+                    )
+                    if effective_config.lead_enabled and tool_result.success and lead_id:
+                        confirmed_lead_action = True
+                    else:
+                        had_failed_lead_tool = True
 
                 # Format tool result string for LLM
                 if tool_result.success:
@@ -696,6 +809,30 @@ class AIOrchestrator:
                 FALLBACK_RESPONSES[LanguageCode.EN],
             )
 
+        # Runtime safeguard: block false forwarding/saving/notification claims when
+        # lead capture is disabled or no backend lead tool succeeded in this turn.
+        lead_action_confirmed = confirmed_lead_action and not had_failed_lead_tool
+        lead_claim_guarded = False
+        if not lead_action_confirmed and _contains_unconfirmed_lead_action_claim(final_response_text):
+            logger.warning(
+                "Replacing unconfirmed lead forwarding/saving claim in response "
+                "(business_id=%s, agent=%s, lead_enabled=%s, had_failed_lead_tool=%s)",
+                business_id,
+                agent.value,
+                effective_config.lead_enabled,
+                had_failed_lead_tool,
+            )
+            fallback_map = (
+                UNCONFIRMED_LEAD_DISABLED_RESPONSES
+                if not effective_config.lead_enabled
+                else UNCONFIRMED_LEAD_FAILED_RESPONSES
+            )
+            final_response_text = fallback_map.get(
+                effective_language,
+                fallback_map[LanguageCode.EN],
+            )
+            lead_claim_guarded = True
+
         # 10. Compute Confidence Score
         confidence: Optional[float] = None
         if context.retrieved_knowledge:
@@ -726,6 +863,8 @@ class AIOrchestrator:
             "iteration_limit_reached": iteration_limit_reached,
             "tool_limit_reached": tool_limit_reached,
             "total_tool_calls": len(accumulated_tool_calls),
+            "lead_action_confirmed": lead_action_confirmed,
+            "lead_claim_guarded": lead_claim_guarded,
         })
 
         return AgentTurnOutput(

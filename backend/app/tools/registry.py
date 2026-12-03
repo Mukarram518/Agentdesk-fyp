@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 # Canonical tool allowlists per AgentType (governed by docs/06_AI_ORCHESTRATOR.md §22)
 AGENT_TOOL_ALLOWLISTS: Dict[AgentType, FrozenSet[str]] = {
     AgentType.CHAT: frozenset({"search_knowledge"}),
-    AgentType.LEAD: frozenset({"search_knowledge"}),
+    AgentType.LEAD: frozenset({"search_knowledge", "create_lead", "update_lead"}),
     AgentType.BOOKING: frozenset({"search_knowledge"}),
     AgentType.VOICE: frozenset({"search_knowledge"}),
 }
@@ -176,9 +176,12 @@ class ToolRegistry:
 def create_tool_registry() -> ToolRegistry:
     """Factory creating and populating a default ToolRegistry instance."""
     from app.tools.knowledge_tools import SearchKnowledgeTool
+    from app.tools.lead_tools import CreateLeadTool, UpdateLeadTool
 
     registry = ToolRegistry()
     registry.register(SearchKnowledgeTool())
+    registry.register(CreateLeadTool())
+    registry.register(UpdateLeadTool())
     return registry
 
 

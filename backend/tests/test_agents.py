@@ -103,12 +103,12 @@ def test_lead_agent_attributes_and_allowlist():
     assert agent.agent_type == AgentType.LEAD
     assert agent.name == "LeadAgent"
     assert "lead" in agent.description.lower() or "sales" in agent.description.lower()
-    assert agent.allowed_tools == frozenset({"search_knowledge"})
+    assert agent.allowed_tools == frozenset({"search_knowledge", "create_lead", "update_lead"})
     assert agent.allowed_tools == AGENT_TOOL_ALLOWLISTS[AgentType.LEAD]
 
 
 def test_lead_agent_instructions_and_rules():
-    """Verifies LeadAgent instructions enforce non-repetitive qualification and conversational scope."""
+    """Verifies LeadAgent instructions enforce non-repetitive qualification and strict tool rules."""
     agent = LeadAgent()
     config = AgentConfig(tone="consultative and sharp")
     instructions = agent.get_system_instructions(LanguageCode.EN, agent_config=config)
@@ -118,9 +118,11 @@ def test_lead_agent_instructions_and_rules():
     assert "CRITICAL DATA BOUNDARY" in instructions
     assert "buying intent" in instructions.lower()
     assert "full name" in instructions.lower()
-    assert "contact number or email" in instructions.lower()
+    assert "phone number or email" in instructions.lower()
     assert "NO REPETITIVE QUESTIONS" in instructions
-    assert "CONVERSATIONAL ONLY" in instructions
+    assert "create_lead" in instructions
+    assert "update_lead" in instructions
+    assert "NEVER claim a lead" in instructions
 
 
 def test_lead_agent_instructions_multilingual():
@@ -265,7 +267,12 @@ def test_agent_registry_allowlist_consistency():
     for agent_type in AgentType:
         agent = registry.get_agent(agent_type)
         assert agent.allowed_tools == AGENT_TOOL_ALLOWLISTS[agent_type]
-        assert agent.allowed_tools == frozenset({"search_knowledge"})
+        if agent_type == AgentType.LEAD:
+            assert agent.allowed_tools == frozenset(
+                {"search_knowledge", "create_lead", "update_lead"}
+            )
+        else:
+            assert agent.allowed_tools == frozenset({"search_knowledge"})
 
 
 def test_agent_statelessness():

@@ -317,14 +317,20 @@ def test_all_four_agent_types_allowed_search_knowledge():
 
     for agent_type in [AgentType.CHAT, AgentType.LEAD, AgentType.BOOKING, AgentType.VOICE]:
         allowed_tools = registry.get_tools_for_agent(agent_type)
-        assert len(allowed_tools) == 1
-        assert allowed_tools[0].name == "search_knowledge"
-        assert isinstance(allowed_tools[0], SearchKnowledgeTool)
+        allowed_by_name = {tool.name: tool for tool in allowed_tools}
+        assert "search_knowledge" in allowed_by_name
+        assert isinstance(allowed_by_name["search_knowledge"], SearchKnowledgeTool)
 
-        # Definitions check
         definitions = registry.get_definitions_for_agent(agent_type)
-        assert len(definitions) == 1
-        assert definitions[0].function.name == "search_knowledge"
+        def_names = {d.function.name for d in definitions}
+        assert "search_knowledge" in def_names
+
+        if agent_type == AgentType.LEAD:
+            assert set(allowed_by_name.keys()) == {"search_knowledge", "create_lead", "update_lead"}
+            assert def_names == {"search_knowledge", "create_lead", "update_lead"}
+        else:
+            assert set(allowed_by_name.keys()) == {"search_knowledge"}
+            assert def_names == {"search_knowledge"}
 
 
 # ============================================================================

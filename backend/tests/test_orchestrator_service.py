@@ -906,19 +906,20 @@ def test_agent_permissions_match_tool_registry_allowlists():
         )
 
 
-def test_only_search_knowledge_is_active_for_phase_6c():
-    """Verifies that search_knowledge is the sole active tool for all agents in Phase 6C."""
-    # 1. Canonical allowlists must contain only search_knowledge
-    for agent_type in [AgentType.CHAT, AgentType.LEAD, AgentType.BOOKING, AgentType.VOICE]:
+def test_lead_tools_only_allowed_for_lead_agent():
+    """Verifies CHAT/BOOKING/VOICE remain search_knowledge-only while LEAD exposes lead tools."""
+    for agent_type in [AgentType.CHAT, AgentType.BOOKING, AgentType.VOICE]:
         assert AGENT_TOOL_ALLOWLISTS[agent_type] == frozenset({"search_knowledge"}), (
             f"AGENT_TOOL_ALLOWLISTS for {agent_type} contains unexpected tools"
         )
 
-    # 2. Default tool registry must contain only search_knowledge
+    assert AGENT_TOOL_ALLOWLISTS[AgentType.LEAD] == frozenset(
+        {"search_knowledge", "create_lead", "update_lead"}
+    )
+
     tool_registry = create_tool_registry()
-    registered_tools = tool_registry.list_tools()
-    assert len(registered_tools) == 1
-    assert registered_tools[0].name == "search_knowledge"
+    registered_names = {tool.name for tool in tool_registry.list_tools()}
+    assert registered_names == {"search_knowledge", "create_lead", "update_lead"}
 
 
 # =====================================================================
@@ -1144,8 +1145,10 @@ async def test_tool_execution_trusted_context_construction_and_isolation():
         tool_registry=registry,
     )
 
+    conv_id = uuid.uuid4()
     turn_input = AgentTurnInput(
         business_id=b_id,
+        conversation_id=conv_id,
         channel=ChannelType.WHATSAPP,
         message="Hello",
         user_id=user_id,
@@ -1157,6 +1160,7 @@ async def test_tool_execution_trusted_context_construction_and_isolation():
     assert captured is not None
     assert captured.db is mock_db
     assert captured.business_id == b_id  # Trusted business_id, never from tool arguments
+    assert captured.conversation_id == conv_id  # Trusted conversation_id from turn_input
     assert captured.agent_type == AgentType.CHAT
     assert captured.channel == ChannelType.WHATSAPP
     assert captured.user_id == user_id
