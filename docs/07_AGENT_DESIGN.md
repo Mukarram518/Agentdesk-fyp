@@ -814,9 +814,13 @@ get\_business\_info
 
 create\_lead
 
-send\_owner\_alert
+update\_lead
 
 ```
+
+
+
+Owner notifications are controlled by backend business logic (queued asynchronously via ARQ after commit), not exposed as an AI tool (`send\_owner\_alert` is intentionally excluded).
 
 
 
@@ -1040,7 +1044,7 @@ The backend should prevent accidental repeated creation caused by:
 
 
 
-After successful lead creation, the system may notify the business owner.
+After `LeadService` validates, scores, saves, and commits the lead record, the backend automatically schedules an asynchronous owner notification job via ARQ (not via an AI tool):
 
 
 
@@ -1050,21 +1054,39 @@ Flow:
 
 ```text
 
-Lead Created
+LeadAgent collects info (create\_lead / update\_lead)
 
 &#x20;    ↓
 
-Notification Tool
+LeadService validates, scores, saves & commits lead
 
 &#x20;    ↓
 
-Owner Alert
+LeadService enqueues ARQ notification job
+
+&#x20;    ↓
+
+Notification job resolves business owner
+
+&#x20;    ↓
+
+EmailProvider sends notification (notified\_at + idempotency guard)
 
 ```
 
 
 
-The notification must not occur repeatedly because of a duplicated webhook/tool execution.
+Requirements:
+
+\* Development/testing uses `MockEmailProvider` or `ConsoleEmailProvider` (zero paid email dependency locally).
+
+\* Production uses an SMTP or HTTP `EmailProvider` adapter.
+
+\* `notified\_at` and idempotency controls prevent repeated notifications caused by retries, duplicate webhooks, or repeated tool updates.
+
+\* Email delivery failures must never delete or roll back the committed lead.
+
+\* `send\_owner\_alert` must not be exposed as an AI tool.
 
 
 
@@ -1118,7 +1140,7 @@ Need
 
 
 
-Create Lead
+Create / Update Lead (`create\_lead` / `update\_lead`)
 
 
 
@@ -1126,7 +1148,7 @@ Create Lead
 
 
 
-Owner Notification
+LeadService commits lead -> ARQ Owner Notification Job -> EmailProvider (`notified\_at` idempotency)
 
 ```
 
@@ -1940,9 +1962,7 @@ Example matrix:
 
 | Business Info      |  Yes |  Yes |                    Yes |
 
-| Create Lead        |   No |  Yes |    Via Lead capability |
-
-| Owner Alert        |   No |  Yes |    Via Lead capability |
+| Create / Update Lead |   No |  Yes |    Via Lead capability |
 
 | Check Calendar     |   No |   No | Via Booking capability |
 

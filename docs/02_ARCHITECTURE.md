@@ -1734,11 +1734,31 @@ Lead score categories:
 
 ```text
 
-Hot
+hot
 
-Warm
+warm
 
-Cold
+cold
+
+```
+
+
+
+Approved lead statuses:
+
+
+
+```text
+
+new
+
+contacted
+
+qualified
+
+converted
+
+lost
 
 ```
 
@@ -1762,7 +1782,7 @@ LLM extracts structured signals
 
 &#x20;         ↓
 
-Backend validates signals
+Backend validates signals via create\_lead / update\_lead
 
 &#x20;         ↓
 
@@ -1770,9 +1790,19 @@ Deterministic scoring rules
 
 &#x20;         ↓
 
-Lead record
+LeadService persists & commits lead record
+
+&#x20;         ↓
+
+LeadService queues ARQ owner notification job (post-commit)
+
+&#x20;         ↓
+
+Notification job resolves owner & sends via EmailProvider
 
 ```
+
+Owner notifications run automatically and asynchronously via ARQ after database commit (`notified\_at` + idempotency prevent duplicates, and notification failure never rolls back the saved lead). No `send\_owner\_alert` AI tool is exposed to the LLM.
 
 
 
@@ -1866,7 +1896,9 @@ Example tools:
 
 search\_knowledge
 
-capture\_lead
+create\_lead
+
+update\_lead
 
 check\_calendar\_availability
 
@@ -1875,8 +1907,6 @@ create\_appointment
 reschedule\_appointment
 
 cancel\_appointment
-
-send\_owner\_alert
 
 ```
 

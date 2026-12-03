@@ -2300,7 +2300,7 @@ Request:
 
 
 
-Possible statuses may include:
+Approved lowercase lead statuses (consistent across PostgreSQL, backend schemas, API, and frontend):
 
 
 
@@ -2314,13 +2314,13 @@ qualified
 
 converted
 
-closed
+lost
 
 ```
 
 
 
-The final implementation must use one approved status enum consistently.
+The implementation uses this single approved five-status enum consistently (`lost` replaces any historical `closed` wording).
 
 
 
@@ -2392,7 +2392,7 @@ Export must respect:
 
 \* rate limits
 
-\* safe content handling
+\* safe content handling (UTF-8 CSV encoding with formula-injection neutralization)
 
 
 
@@ -2970,7 +2970,7 @@ cancel\_calendar\_event
 
 create\_lead
 
-send\_owner\_alert
+update\_lead
 
 ```
 
@@ -4408,11 +4408,11 @@ Lead score
 
 &#x20;       ↓
 
-Lead record created
+LeadService saves & commits lead
 
 &#x20;       ↓
 
-Owner notification
+ARQ owner notification job queued (post-commit; failure does not roll back lead)
 
 ```
 

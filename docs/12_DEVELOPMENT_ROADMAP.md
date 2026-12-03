@@ -34,7 +34,7 @@ Each phase must:
 
 \* preserve existing functionality
 
-\* pass its required validation
+\* pass automated tests and manual verification after every development phase
 
 \* be committed to Git
 
@@ -1366,33 +1366,28 @@ Buying Intent
 
 &#x20;↓
 
-Collect Information
+LeadAgent Collects Information (Name, Contact, Need)
 
 &#x20;↓
 
-Name
+Deterministic Lead Score (`hot`, `warm`, `cold`)
 
 &#x20;↓
 
-Contact
+LeadService Validates, Saves & Commits Lead (`new`, `contacted`, `qualified`, `converted`, `lost`)
 
 &#x20;↓
 
-Need
+ARQ Owner Notification Job Queued Post-Commit
 
 &#x20;↓
 
-Lead Score
-
-&#x20;↓
-
-Lead Record
-
-&#x20;↓
-
-Owner Notification
+Notification Job Resolves Owner -> EmailProvider (`notified\_at` + idempotency)
 
 ```
+
+* Email delivery uses `MockEmailProvider` or `ConsoleEmailProvider` in development/testing and an SMTP or HTTP adapter in production.
+* Notification failures must never roll back the committed lead, and `send\_owner\_alert` is not exposed as an AI tool.
 
 
 
@@ -1406,17 +1401,37 @@ Supported categories:
 
 ```text
 
-HOT
+hot
 
-WARM
+warm
 
-COLD
+cold
 
 ```
 
 
 
-The classification must follow documented rules rather than arbitrary model output.
+Approved statuses:
+
+
+
+```text
+
+new
+
+contacted
+
+qualified
+
+converted
+
+lost
+
+```
+
+
+
+The classification and scoring logic must follow documented backend rules rather than arbitrary model output.
 
 
 
@@ -1448,7 +1463,13 @@ A qualifying conversation can produce a persisted lead containing:
 
 \* business reference
 
-\* status
+\* status (`new`, `contacted`, `qualified`, `converted`, `lost`)
+
+\* `notified\_at` timestamp (after asynchronous ARQ `EmailProvider` notification)
+
+
+
+Automated tests and manual end-to-end verification (chat qualification in English & Urdu, Lead Inbox, CSV export, and non-blocking owner alerts) must pass before Phase 8 is considered complete.
 
 
 

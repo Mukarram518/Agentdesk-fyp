@@ -1130,7 +1130,7 @@ Example:
 
 | Chat/FAQ     | Knowledge retrieval                           |
 
-| Lead         | Lead capture/update + approved notification   |
+| Lead         | Lead capture/update (`create\_lead`, `update\_lead`; notifications queued post-commit via ARQ, never as an AI tool) |
 
 | Booking      | Calendar availability/create/update/cancel    |
 
@@ -2490,7 +2490,7 @@ Exported data must be:
 
 \* Tenant-scoped
 
-\* Generated securely
+\* Generated securely (UTF-8 CSV encoding with spreadsheet formula-injection neutralization)
 
 \* Available only to the authorized owner
 
@@ -2844,13 +2844,13 @@ Lead creation must validate:
 
 \* Need
 
-\* Score
+\* Deterministic score (`hot`, `warm`, `cold`)
 
-\* Allowed status
+\* Approved lowercase status (`new`, `contacted`, `qualified`, `converted`, `lost`)
 
 
 
-The lead agent cannot directly insert arbitrary database records.
+The lead agent cannot directly insert arbitrary database records, and `send\_owner\_alert` is not exposed as an AI tool (owner alerts run asynchronously via ARQ after commit with `notified\_at` idempotency).
 
 
 

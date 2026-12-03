@@ -1172,6 +1172,8 @@ search\_knowledge
 
 create\_lead
 
+update\_lead
+
 check\_calendar\_availability
 
 create\_appointment
@@ -1179,8 +1181,6 @@ create\_appointment
 reschedule\_appointment
 
 cancel\_appointment
-
-send\_owner\_alert
 
 ```
 
@@ -2913,7 +2913,7 @@ Automated tests do not replace manual verification.
 
 
 
-Before each major release manually verify:
+Manual testing is explicitly required after every development phase (and before each major release) to verify:
 
 
 
@@ -3195,11 +3195,43 @@ Cross-origin HTTP & live Chromium CDP integration acceptance verification (`cust
 
 E2E chat test
 
+Manual verification completed for Phase 7
+
 ```
 
 
 
-Continue the same pattern for every later phase.
+\## Phase 8
+
+
+
+Run:
+
+
+
+```text id="p8test1"
+
+Deterministic lead scoring & validation tests (hot / warm / cold)
+
+Lead status enum consistency tests (new / contacted / qualified / converted / lost)
+
+Lead tool allowlist & duplicate-lead protection tests (no send_owner_alert AI tool)
+
+English & Urdu / Roman Urdu multi-turn lead qualification tests
+
+ARQ owner notification & MockEmailProvider / ConsoleEmailProvider tests (post-commit queueing, notified_at idempotency, non-rollback on delivery failure)
+
+Lead Inbox API, filtering, CSV export neutralization, tenant-isolation & BOLA tests
+
+Frontend Lead Inbox UI & state tests
+
+Manual verification completed for Phase 8
+
+```
+
+
+
+Continue the same pattern for every later phase (automated suite + manual verification after every phase).
 
 
 

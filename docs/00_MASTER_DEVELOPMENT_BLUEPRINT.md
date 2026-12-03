@@ -1518,9 +1518,15 @@ score
 
 status
 
+notified\_at
+
 created\_at
 
 ```
+
+Approved lead statuses: `new`, `contacted`, `qualified`, `converted`, `lost`.
+
+Approved lead scores: `hot`, `warm`, `cold`.
 
 
 
@@ -3408,7 +3414,27 @@ Implement:
 
 
 
-\## Phase 4 — Knowledge Base / RAG
+\## Phase 4 — Agent Configuration
+
+
+
+Implement:
+
+
+
+\* per-business agent settings (`AgentConfig`)
+
+\* channel toggles (`chat\_enabled`, `lead\_enabled`, `voice\_enabled`)
+
+\* tone, greeting, and language priority preferences
+
+
+
+\---
+
+
+
+\## Phase 5 — Knowledge Base / RAG
 
 
 
@@ -3438,7 +3464,7 @@ Implement:
 
 
 
-\## Phase 5 — AI Orchestrator
+\## Phase 6 — AI Orchestrator
 
 
 
@@ -3468,7 +3494,7 @@ Implement:
 
 
 
-\## Phase 6 — Web Chat
+\## Phase 7 — Web Chat
 
 
 
@@ -3492,7 +3518,7 @@ Implement:
 
 
 
-\## Phase 7 — Lead Agent
+\## Phase 8 — Lead Agent
 
 
 
@@ -3500,15 +3526,15 @@ Implement:
 
 
 
-\* intent detection
+\* intent detection and multi-turn detail collection
 
-\* customer detail collection
+\* deterministic lead scoring (`hot`, `warm`, `cold`)
 
-\* lead scoring/classification
+\* lead persistence with approved statuses (`new`, `contacted`, `qualified`, `converted`, `lost`)
 
-\* lead persistence
+\* automatic post-commit ARQ owner notification via `EmailProvider` (`notified\_at` idempotency; failures never roll back saved leads; no `send\_owner\_alert` AI tool)
 
-\* owner notification
+\* Owner Lead Inbox and CSV export
 
 
 
@@ -3516,7 +3542,27 @@ Implement:
 
 
 
-\## Phase 8 — Google Calendar
+\## Phase 9 — Appointment Booking
+
+
+
+Implement:
+
+
+
+\* availability lookup
+
+\* appointment creation, rescheduling, and cancellation
+
+\* local appointment storage with timezone-aware datetimes
+
+
+
+\---
+
+
+
+\## Phase 10 — Google Calendar Integration
 
 
 
@@ -3526,15 +3572,9 @@ Implement:
 
 \* OAuth
 
-\* availability
+\* availability sync
 
-\* appointment creation
-
-\* rescheduling
-
-\* cancellation
-
-\* local appointment mirror
+\* external calendar event creation, rescheduling, and cancellation
 
 
 
@@ -3542,7 +3582,7 @@ Implement:
 
 
 
-\## Phase 9 — WhatsApp
+\## Phase 11 — WhatsApp Integration
 
 
 
@@ -3570,7 +3610,7 @@ Implement:
 
 
 
-\## Phase 10 — Voice
+\## Phase 12 — Voice Agent & Browser Simulator
 
 
 
@@ -3596,7 +3636,25 @@ Implement:
 
 
 
-\## Phase 11 — Dashboard
+\## Phase 13 — Conversation History
+
+
+
+Implement:
+
+
+
+\* tenant-scoped conversation list and detail views
+
+\* transcript review across channels
+
+
+
+\---
+
+
+
+\## Phase 14 — Dashboard
 
 
 
@@ -3614,7 +3672,7 @@ Implement:
 
 \* configuration
 
-\* analytics
+\* channel status
 
 
 
@@ -3622,7 +3680,7 @@ Implement:
 
 
 
-\## Phase 12 — Analytics
+\## Phase 15 — Analytics
 
 
 
@@ -3644,7 +3702,7 @@ Implement:
 
 
 
-\## Phase 13 — Security Hardening
+\## Phase 16 — Security Hardening
 
 
 
@@ -3678,7 +3736,7 @@ Test:
 
 
 
-\## Phase 14 — Testing and Deployment
+\## Phase 17 — Testing & Quality Assurance
 
 
 
@@ -3694,15 +3752,51 @@ Complete:
 
 \* performance checks
 
+\* manual testing after every development phase
+
+
+
+\---
+
+
+
+\## Phase 18 — Deployment
+
+
+
+Complete:
+
+
+
 \* Docker build
 
-\* deployment
-
-\* environment configuration
+\* production environment configuration
 
 \* monitoring/logging
 
-\* final FYP demonstration flow
+\* deployment verification
+
+
+
+\---
+
+
+
+\## Phase 19 — FYP Demo & Final Stabilization
+
+
+
+Complete:
+
+
+
+\* end-to-end FYP demonstration flow
+
+\* final stabilization checks
+
+
+
+> Note: `docs/12\_DEVELOPMENT\_ROADMAP.md` is the canonical phase sequence. Automated tests and manual verification are required after every development phase before committing or starting the next phase.
 
 
 

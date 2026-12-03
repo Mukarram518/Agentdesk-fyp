@@ -1358,9 +1358,11 @@ Fields:
 
 | need            | TEXT        |       No | Customer requirement |
 
-| score           | VARCHAR     |      Yes | Hot/Warm/Cold        |
+| score           | VARCHAR     |      Yes | hot/warm/cold        |
 
 | status          | VARCHAR     |      Yes | Lead status          |
+
+| notified\_at     | TIMESTAMPTZ |       No | Owner alert sent time|
 
 | created\_at      | TIMESTAMPTZ |      Yes | Creation time        |
 
@@ -1404,17 +1406,17 @@ For the initial FYP, conversation-generated leads are the primary flow.
 
 
 
-Allowed initial categories:
+Approved initial categories:
 
 
 
 ```text
 
-HOT
+hot
 
-WARM
+warm
 
-COLD
+cold
 
 ```
 
@@ -1480,31 +1482,27 @@ The scoring rules must be implemented in testable backend logic.
 
 
 
-Example statuses:
+Approved lowercase statuses (consistent across PostgreSQL, backend schemas, API, and frontend):
 
 
 
 ```text
 
-NEW
+new
 
-CONTACTED
+contacted
 
-QUALIFIED
+qualified
 
-CONVERTED
+converted
 
-LOST
+lost
 
 ```
 
 
 
-The final initial status set must be defined consistently in the implementation.
-
-
-
-Do not create different status definitions in different modules.
+Do not use `closed` or create different status definitions in different modules.
 
 
 

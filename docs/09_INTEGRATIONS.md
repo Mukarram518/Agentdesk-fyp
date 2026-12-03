@@ -1770,6 +1770,8 @@ Email may be used for:
 
 The email provider must also be abstracted.
 
+Development and automated testing use `MockEmailProvider` or `ConsoleEmailProvider` (requiring zero paid email dependency locally). Production uses an SMTP or HTTP `EmailProvider` adapter.
+
 
 
 Recommended:
@@ -1842,25 +1844,25 @@ Customer Conversation
 
 &#x20;       v
 
-Lead Agent
+LeadAgent collects details (`create\_lead` / `update\_lead`)
 
 &#x20;       |
 
 &#x20;       v
 
-Lead Created
+LeadService validates, scores, saves & commits lead
 
 &#x20;       |
 
 &#x20;       v
 
-Owner Notification Job
+LeadService schedules ARQ Owner Notification Job (post-commit)
 
 &#x20;       |
 
 &#x20;       v
 
-Email Provider
+Job resolves Business Owner -> EmailProvider (`notified\_at` + idempotency)
 
 ```
 
@@ -1870,7 +1872,9 @@ The lead record must be persisted even if email delivery fails.
 
 
 
-Notification failure must not undo lead creation.
+Notification failure must not delete or roll back the committed lead.
+
+`notified\_at` and idempotency controls prevent duplicate notifications, and `send\_owner\_alert` is never exposed as an AI tool.
 
 
 

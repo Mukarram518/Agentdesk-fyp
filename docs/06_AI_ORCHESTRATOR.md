@@ -1226,9 +1226,11 @@ get\_business\_info
 
 create\_lead
 
-send\_owner\_alert
+update\_lead
 
 ```
+
+Owner notifications are triggered automatically by `LeadService` via ARQ after database commit; `send\_owner\_alert` is never exposed as an AI tool.
 
 
 
@@ -1482,13 +1484,19 @@ calculate lead classification
 
 &#x20;      ↓
 
-create lead
+create\_lead / update\_lead tool
 
 &#x20;      ↓
 
-notify owner
+LeadService validates, scores, and commits lead
+
+&#x20;      ↓
+
+ARQ notification job queued post-commit (idempotent via notified\_at)
 
 ```
+
+Notification failures must never roll back the committed lead record.
 
 
 
