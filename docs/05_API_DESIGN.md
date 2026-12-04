@@ -1268,85 +1268,53 @@ Base:
 
 ```text
 
-/api/v1/business
+/api/v1/businesses
 
 ```
 
 
 
-\## Get Business
+## List & Create Business
 
 
 
 ```http
 
-GET /api/v1/business
+GET /api/v1/businesses
+
+POST /api/v1/businesses
 
 ```
 
 
 
-\## Create/Complete Business Onboarding
+## Get / Update Current Business & Booking Settings
 
 
 
 ```http
 
-POST /api/v1/business/onboarding
+GET /api/v1/businesses/current
+
+PATCH /api/v1/businesses/current
 
 ```
 
 
 
-Request:
+Editable business configuration fields include:
 
 
 
-```json
-
-{
-
-&#x20; "name": "Example Restaurant",
-
-&#x20; "vertical": "restaurant",
-
-&#x20; "hours": {},
-
-&#x20; "contacts": {},
-
-&#x20; "whatsapp\_number": "+92XXXXXXXXXX"
-
-}
-
-```
+* `timezone`: IANA timezone string (default `"Asia/Karachi"`, validated via `zoneinfo`)
+* `operating_hours`: structured weekday JSONB schedule
+* `default_appointment_duration_minutes`: positive integer duration in minutes (default `30`)
+* `notification_email`: separately configurable owner alert recipient email (independent of AgentDesk login email and Google Calendar account)
+* `contacts`, `whatsapp_number`
 
 
 
-\## Update Business
-
-
-
-```http
-
-PATCH /api/v1/business
-
-```
-
-
-
-\## Business Summary
-
-
-
-```http
-
-GET /api/v1/business/summary
-
-```
-
-
-
-The backend determines the authorized business.
+The backend determines the authorized business (`require_business_owner` for settings mutations) and never trusts a client-supplied `business_id`.
 
 
 
@@ -2404,7 +2372,7 @@ Export must respect:
 
 
 
-Base:
+Canonical base:
 
 
 
@@ -2416,7 +2384,47 @@ Base:
 
 
 
-\## Get Availability
+*(All appointment routes use `/api/v1/appointments`; any legacy `/bookings` naming is deprecated.)*
+
+
+
+Owner dashboard endpoints (`GET /`, `GET /{appointment_id}`, `POST /`, `PATCH /{appointment_id}`, `POST /{appointment_id}/cancel`, `GET /availability`) require authenticated business-owner authorization (`require_business_owner`) scoped to the server-resolved business.
+
+
+
+## List Appointments (Owner)
+
+
+
+```http
+
+GET /api/v1/appointments
+
+```
+
+
+
+Supports tenant-scoped filtering (`status`, `date_from`, `date_to`), sorting (`scheduled_at`, `created_at`), and pagination (`limit`, `offset`), returning total count and appointment items.
+
+
+
+## Get Appointment Detail (Owner)
+
+
+
+```http
+
+GET /api/v1/appointments/{appointment_id}
+
+```
+
+
+
+Returns a single business-scoped appointment or `404` without cross-tenant existence leakage.
+
+
+
+## Get Availability
 
 
 
@@ -2440,11 +2448,7 @@ GET /api/v1/appointments/availability?date=2026-10-01
 
 
 
-The booking subsystem checks Google Calendar availability where configured.
-
-
-
-\---
+Computes candidate slots for the requested date using the business's configured IANA `timezone` (default `Asia/Karachi`), structured weekday `operating_hours`, `duration_minutes` (default `30`), and active blocking PostgreSQL appointments (`pending`, `confirmed`, `rescheduled`). `cancelled` and `completed` appointments do **not** block availability. In Phase 9 this operates completely without Google Calendar; in Phase 10, connected Google Calendar busy intervals are additionally checked when configured.
 
 
 
@@ -2468,13 +2472,17 @@ Request:
 
 {
 
-&#x20; "customer\_name": "Ali",
+  "customer_name": "Ali",
 
-&#x20; "customer\_phone": "+92XXXXXXXXXX",
+  "customer_phone": "+923001234567",
 
-&#x20; "scheduled\_at": "2026-10-01T14:00:00+05:00",
+  "customer_email": "ali@example.com",
 
-&#x20; "service": "Consultation"
+  "scheduled_at": "2026-10-01T14:00:00+05:00",
+
+  "duration_minutes": 30,
+
+  "service": "Consultation"
 
 }
 
@@ -2482,39 +2490,35 @@ Request:
 
 
 
-Backend flow:
+* Validation: `customer_name` is required; at least one of `customer_phone` or `customer_email` is required and validated using the shared backend contact validator (`validate_contact`). `duration_minutes` defaults to the business configuration (`30`).
+* Initial status: `confirmed` (after confirmation; owner API may optionally create `pending`).
+* Overlap prevention: Backend executes inside PostgreSQL with transactional overlap checks and database-level exclusion constraint enforcing **one active appointment at a time per business**.
+
+Backend flow (Phase 9 local-first; optional Phase 10 calendar sync):
 
 
 
 ```text
 
-Validate
+Validate payload & contact details
 
-&#x20; ↓
+  ↓
 
-Check business
+Resolve authorized business, timezone & operating hours
 
-&#x20; ↓
+  ↓
 
-Check authorization/context
+Re-check slot availability & acquire transactional overlap guard
 
-&#x20; ↓
+  ↓
 
-Check calendar availability
+Persist local Appointment (google_event_id = null in Phase 9)
 
-&#x20; ↓
+  ↓
 
-Create Google Calendar event
-
-&#x20; ↓
-
-Store local appointment
+[Phase 10 optional, if Google Calendar connected]: Create Google Calendar event & store google_event_id
 
 ```
-
-
-
-External and local operations must handle partial failure safely.
 
 
 
@@ -2522,19 +2526,19 @@ External and local operations must handle partial failure safely.
 
 
 
-\# 32. Reschedule Appointment
+\# 32. Update / Reschedule Appointment
 
 
 
 ```http
 
-PATCH /api/v1/appointments/{appointment\_id}
+PATCH /api/v1/appointments/{appointment_id}
 
 ```
 
 
 
-Example:
+Example (reschedule):
 
 
 
@@ -2542,7 +2546,9 @@ Example:
 
 {
 
-&#x20; "scheduled\_at": "2026-10-01T15:00:00+05:00"
+  "scheduled_at": "2026-10-01T15:00:00+05:00",
+
+  "duration_minutes": 30
 
 }
 
@@ -2550,17 +2556,21 @@ Example:
 
 
 
+May also transition permitted owner lifecycle statuses (e.g., `pending` -> `confirmed`, `confirmed`/`rescheduled` -> `completed`).
+
+
+
 The backend must verify:
 
 
 
-\* appointment ownership
+\* business-owner authorization (`require_business_owner`) and tenant ownership (`business_id`)
 
-\* business ownership
+\* permitted status transition rules (only `confirmed` appointments may change `scheduled_at` or `duration_minutes` via `confirmed` -> `rescheduled`; `pending` -> `confirmed`/`cancelled`; `rescheduled` -> `cancelled`/`completed`; `cancelled` and `completed` allow no outbound or same-status transitions)
 
-\* new slot availability
+\* new slot falls within configured `operating_hours` and has no overlapping active appointments (`pending`, `confirmed`, `rescheduled`)
 
-\* Google Calendar state
+\* `[Phase 10 optional]` Google Calendar sync when connected
 
 
 
@@ -2574,13 +2584,13 @@ The backend must verify:
 
 ```http
 
-POST /api/v1/appointments/{appointment\_id}/cancel
+POST /api/v1/appointments/{appointment_id}/cancel
 
 ```
 
 
 
-The backend cancels the external event where applicable and updates local state.
+Transitions `pending`, `confirmed`, or `rescheduled` appointments to `cancelled`, immediately freeing the time slot for availability, and `[Phase 10 optional]` cancels any linked Google Calendar event if connected.
 
 
 
@@ -2588,7 +2598,7 @@ The backend cancels the external event where applicable and updates local state.
 
 
 
-\# 34. Google Calendar Integration
+\# 34. Google Calendar Integration (Phase 10 — Optional)
 
 
 
@@ -2601,6 +2611,17 @@ Base:
 /api/v1/integrations/google-calendar
 
 ```
+
+
+
+Phase 9 requires **zero** Google account or Google Calendar integration. When implemented in **Phase 10**:
+
+
+
+* Provides an **in-app Connect / Disconnect** workflow per business (`GET /connect`, `GET /callback`, `GET /status`, `POST /disconnect`), strictly gated by business-owner authorization (`require_business_owner`).
+* Allows each business owner to authorize **their preferred Google account**, which does **not** have to match their AgentDesk login email (and is completely separate from Google Sign-In).
+* Completely **independent from Email notifications** (connected Google Calendar credentials never send lead/appointment emails and never alter `notification_email`).
+* Refresh tokens must be encrypted at rest server-side and never returned in API responses or logs.
 
 
 
@@ -2649,10 +2670,6 @@ GET /api/v1/integrations/google-calendar/status
 POST /api/v1/integrations/google-calendar/disconnect
 
 ```
-
-
-
-Refresh tokens must be encrypted at rest.
 
 
 
@@ -4316,7 +4333,7 @@ Customer:
 
 
 
-Chat/Voice Agent
+BookingAgent (`chat_enabled=True`)
 
 
 
@@ -4324,15 +4341,7 @@ Chat/Voice Agent
 
 
 
-Booking Tool
-
-
-
-&#x20;       ↓
-
-
-
-Check Calendar Availability
+check_appointment_availability (business timezone & operating hours, 30-min default)
 
 
 
@@ -4354,15 +4363,15 @@ Available?
 
 &#x20;  ↓         ↓
 
-Create       Suggest
+create_appointment   Suggest
 
-Event        alternatives
+(confirmed locally)  alternatives
 
 &#x20;  │
 
 &#x20;  ↓
 
-Store Appointment
+[Phase 10 optional]: Google Calendar event -> google_event_id
 
 &#x20;  │
 
@@ -4454,32 +4463,16 @@ This does not directly create an appointment.
 
 Instead:
 
-
-
 ```text
-
 LLM
-
-&#x20;↓
-
-Tool request
-
-&#x20;↓
-
-Backend validation
-
-&#x20;↓
-
-Authorization
-
-&#x20;↓
-
-Calendar availability
-
-&#x20;↓
-
+ ↓
+Tool request (`create_appointment`, etc.)
+ ↓
+Backend validation (customer details, timezone, operating hours, ownership)
+ ↓
+PostgreSQL availability & transactional overlap check (+ optional Phase 10 Google Calendar sync)
+ ↓
 Create appointment
-
 ```
 
 

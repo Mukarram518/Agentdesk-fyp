@@ -34,6 +34,16 @@ from app.tools.lead_tools import (
     UpdateLeadArgs,
     UpdateLeadTool,
 )
+from app.tools.booking_tools import (
+    CancelAppointmentArgs,
+    CancelAppointmentTool,
+    CheckAppointmentAvailabilityArgs,
+    CheckAppointmentAvailabilityTool,
+    CreateAppointmentArgs,
+    CreateAppointmentTool,
+    RescheduleAppointmentArgs,
+    RescheduleAppointmentTool,
+)
 
 __all__ = [
     "BaseTool",
@@ -56,4 +66,12 @@ __all__ = [
     "CreateLeadTool",
     "UpdateLeadArgs",
     "UpdateLeadTool",
+    "CheckAppointmentAvailabilityArgs",
+    "CheckAppointmentAvailabilityTool",
+    "CreateAppointmentArgs",
+    "CreateAppointmentTool",
+    "RescheduleAppointmentArgs",
+    "RescheduleAppointmentTool",
+    "CancelAppointmentArgs",
+    "CancelAppointmentTool",
 ]

@@ -39,6 +39,16 @@ import type {
   LeadExportParameters,
   LeadExportResult,
 } from "@/types/leads";
+import type {
+  Appointment,
+  AppointmentAvailabilityResponse,
+  AppointmentCreatePayload,
+  AppointmentFilters,
+  AppointmentListResponse,
+  AppointmentUpdatePayload,
+  BusinessBookingSettings,
+  BusinessBookingSettingsUpdatePayload,
+} from "@/types/appointments";
 import {
   ApiHttpError,
   ApiNetworkError,
@@ -88,6 +98,24 @@ export type {
   LeadExportParameters,
   LeadExportResult,
 } from "@/types/leads";
+export type {
+  Appointment,
+  AppointmentStatus,
+  CreateAppointmentStatus,
+  AppointmentSortField,
+  AppointmentCreatePayload,
+  AppointmentUpdatePayload,
+  AppointmentFilters,
+  AppointmentListResponse,
+  AvailabilitySlot,
+  AppointmentAvailabilityResponse,
+  WeekdayKey,
+  OperatingHoursInterval,
+  WeekdaySchedule,
+  OperatingHours,
+  BusinessBookingSettings,
+  BusinessBookingSettingsUpdatePayload,
+} from "@/types/appointments";
 
 export const DEFAULT_CSV_EXPORT_FILENAME = "leads.csv";
 
@@ -541,6 +569,112 @@ export class ApiClient {
       filename,
       contentType,
     };
+  }
+
+  // Appointment Booking & Booking Settings API methods (Phase 9)
+  async listAppointments(
+    filters?: AppointmentFilters
+  ): Promise<AppointmentListResponse> {
+    const queryParams = filters
+      ? {
+          status: filters.status ?? undefined,
+          date_from: filters.date_from ?? undefined,
+          date_to: filters.date_to ?? undefined,
+          sort: filters.sort ?? undefined,
+          order: filters.order ?? undefined,
+          limit: filters.limit ?? undefined,
+          offset: filters.offset ?? undefined,
+        }
+      : undefined;
+    return this.get<AppointmentListResponse>("/api/v1/appointments", {
+      params: queryParams,
+      cache: "no-store",
+    });
+  }
+
+  async getAppointment(appointmentId: string): Promise<Appointment> {
+    const cleanId = appointmentId.trim();
+    if (!cleanId) {
+      throw new Error("A valid appointmentId is required.");
+    }
+    return this.get<Appointment>(
+      `/api/v1/appointments/${encodeURIComponent(cleanId)}`,
+      { cache: "no-store" }
+    );
+  }
+
+  async getAppointmentAvailability(
+    targetDate: string,
+    durationMinutes?: number | null
+  ): Promise<AppointmentAvailabilityResponse> {
+    const cleanDate = targetDate.trim();
+    if (!cleanDate) {
+      throw new Error("A valid date (YYYY-MM-DD) is required.");
+    }
+    const queryParams: Record<string, string | number | undefined> = {
+      date: cleanDate,
+    };
+    if (
+      typeof durationMinutes === "number" &&
+      Number.isInteger(durationMinutes) &&
+      durationMinutes > 0
+    ) {
+      queryParams.duration_minutes = durationMinutes;
+    }
+    return this.get<AppointmentAvailabilityResponse>(
+      "/api/v1/appointments/availability",
+      {
+        params: queryParams,
+        cache: "no-store",
+      }
+    );
+  }
+
+  async createAppointment(
+    payload: AppointmentCreatePayload
+  ): Promise<Appointment> {
+    return this.post<Appointment>("/api/v1/appointments", payload);
+  }
+
+  async updateAppointment(
+    appointmentId: string,
+    payload: AppointmentUpdatePayload
+  ): Promise<Appointment> {
+    const cleanId = appointmentId.trim();
+    if (!cleanId) {
+      throw new Error("A valid appointmentId is required.");
+    }
+    return this.patch<Appointment>(
+      `/api/v1/appointments/${encodeURIComponent(cleanId)}`,
+      payload
+    );
+  }
+
+  async cancelAppointment(appointmentId: string): Promise<Appointment> {
+    const cleanId = appointmentId.trim();
+    if (!cleanId) {
+      throw new Error("A valid appointmentId is required.");
+    }
+    return this.post<Appointment>(
+      `/api/v1/appointments/${encodeURIComponent(cleanId)}/cancel`,
+      {}
+    );
+  }
+
+  async getBookingSettings(): Promise<BusinessBookingSettings> {
+    return this.get<BusinessBookingSettings>(
+      "/api/v1/businesses/current/booking-settings",
+      { cache: "no-store" }
+    );
+  }
+
+  async updateBookingSettings(
+    payload: BusinessBookingSettingsUpdatePayload
+  ): Promise<BusinessBookingSettings> {
+    return this.patch<BusinessBookingSettings>(
+      "/api/v1/businesses/current/booking-settings",
+      payload
+    );
   }
 }
 

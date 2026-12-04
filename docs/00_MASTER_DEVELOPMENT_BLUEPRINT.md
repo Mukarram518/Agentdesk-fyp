@@ -492,17 +492,15 @@ The platform must support:
 
 
 
-\* calendar availability
+\* local availability lookup (`check_appointment_availability` using business timezone & structured weekday operating hours)
 
-\* appointment creation
+\* appointment creation (`duration_minutes` stored; 30-minute default configurable)
 
-\* appointment rescheduling
+\* appointment rescheduling & cancellation
 
-\* appointment cancellation
+\* local appointment records (one active appointment at a time per business; DB overlap guard; `cancelled`/`completed` do not block availability)
 
-\* local appointment records
-
-\* Google Calendar event IDs
+\* optional nullable Google Calendar event IDs (`google_event_id`, populated only in Phase 10 when connected)
 
 
 
@@ -1548,9 +1546,13 @@ conversation\_id
 
 customer\_name
 
-phone
+customer\_phone
+
+customer\_email
 
 scheduled\_at
+
+duration\_minutes
 
 service
 
@@ -1560,7 +1562,11 @@ status
 
 created\_at
 
+updated\_at
+
 ```
+
+Approved lowercase appointment statuses: `pending`, `confirmed`, `rescheduled`, `cancelled`, `completed`. `confirmed` is the initial status after customer confirmation; `cancelled` and `completed` do not block availability.
 
 
 
@@ -1932,7 +1938,7 @@ create\_lead
 
 update\_lead
 
-get\_calendar\_availability
+check\_appointment\_availability
 
 create\_appointment
 
@@ -2188,7 +2194,7 @@ API groups:
 
 /api/v1/leads
 
-/api/v1/bookings
+/api/v1/appointments
 
 /api/v1/analytics
 
@@ -2384,11 +2390,11 @@ Duplicate webhook events must not create:
 
 
 
-\# 24. Google Calendar Integration
+\# 24. Google Calendar Integration (Phase 10 — Optional)
 
 
 
-Use Google Calendar API with OAuth 2.0.
+Use Google Calendar API with OAuth 2.0 as an optional Phase 10 integration (Phase 9 local booking works completely without a Google account).
 
 
 
@@ -2396,19 +2402,13 @@ Required capabilities:
 
 
 
-\* authorization
+\* in-app Connect / Disconnect per business for the owner's preferred Google account (may differ from AgentDesk login email; separate from Google Sign-In)
 
-\* availability lookup
+\* availability lookup combined with local slot rules
 
-\* appointment creation
+\* external event creation, update, and cancellation synchronized with local appointments and `google\_event\_id`
 
-\* appointment update
-
-\* appointment cancellation
-
-\* local appointment record
-
-\* Google event ID
+\* complete independence from Email notification delivery (`EmailProvider` and separately configurable `notification\_email`)
 
 
 
@@ -2572,7 +2572,7 @@ backend/
 
 │   │   ├── leads/
 
-│   │   ├── bookings/
+│   │   ├── appointments/
 
 │   │   ├── knowledge/
 
@@ -3546,15 +3546,19 @@ Implement:
 
 
 
-Implement:
+Implement (without requiring Google Calendar; `google_event_id` nullable):
 
 
 
-\* availability lookup
+\* availability lookup (business IANA `timezone`, default `Asia/Karachi`, and structured weekday `operating_hours` JSONB)
 
-\* appointment creation, rescheduling, and cancellation
+\* appointment creation, rescheduling, and cancellation storing `duration_minutes` (default `30`, configurable)
 
-\* local appointment storage with timezone-aware datetimes
+\* local appointment storage enforcing one active appointment at a time per business at the DB level (`pending`, `confirmed`, `rescheduled` block slots; `cancelled`, `completed` do not)
+
+\* canonical `/api/v1/appointments` endpoints (including owner list/detail with `require_business_owner`) and customer ownership checks for chat actions
+
+\* local Booking Agent tools (`check_appointment_availability`, `create_appointment`, `reschedule_appointment`, `cancel_appointment`) using existing `chat_enabled`
 
 
 
@@ -3562,7 +3566,7 @@ Implement:
 
 
 
-\## Phase 10 — Google Calendar Integration
+\## Phase 10 — Google Calendar Integration (Optional)
 
 
 
@@ -3570,11 +3574,11 @@ Implement:
 
 
 
-\* OAuth
+\* in-app Google Calendar Connect / Disconnect per business for the owner's preferred Google account (may differ from login email)
 
-\* availability sync
+\* separate, independent notification recipient email configuration (`notification_email`, decoupled from Google Calendar and login email)
 
-\* external calendar event creation, rescheduling, and cancellation
+\* OAuth, availability sync, and external calendar event creation, rescheduling, and cancellation
 
 
 

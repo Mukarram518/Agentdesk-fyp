@@ -260,7 +260,7 @@ def test_get_tools_for_agent_filters_by_allowlist(registry: ToolRegistry):
     registry.register(tool1)
     registry.register(tool2)
 
-    # All canonical agents currently allow search_knowledge
+    # Registered search_knowledge is permitted across all canonical agents
     for agent_type in [AgentType.CHAT, AgentType.LEAD, AgentType.BOOKING, AgentType.VOICE]:
         allowed = registry.get_tools_for_agent(agent_type)
         assert len(allowed) == 1

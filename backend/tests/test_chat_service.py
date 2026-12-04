@@ -950,3 +950,90 @@ async def test_cancellation_during_inference_cleans_up_and_preserves_user_messag
         )
         assert retry_res.message.content == "Recovered after cancellation."
         assert retry_res.conversation_id == user_msg.conversation_id
+
+
+@pytest.mark.asyncio
+async def test_lock_timeout_recovers_committed_reply_without_503():
+    """If LockAcquisitionError fires right as the original holder committed the reply, recover cleanly."""
+    client = get_redis_client()
+    async with async_session_factory() as db_setup:
+        biz = await create_test_business(db_setup, "Lock Recovery Biz")
+        req_id = uuid.uuid4()
+        conv = await conversation_repository.create_conversation(
+            db_setup, business_id=biz.id, channel=ConversationChannel.WEB.value
+        )
+        user_msg, _ = await message_repository.create_message_idempotent(
+            db_setup,
+            conversation_id=conv.id,
+            business_id=biz.id,
+            role=MessageRole.USER.value,
+            content="Please confirm slot",
+            request_id=req_id,
+        )
+        reply_msg, _ = await message_repository.create_assistant_reply_idempotent(
+            db_setup,
+            conversation_id=conv.id,
+            business_id=biz.id,
+            content="Your slot is confirmed.",
+            reply_to_id=user_msg.id,
+        )
+        await db_setup.commit()
+
+    lock_key = f"lock:chat:{biz.id}:{req_id}"
+    await client.set(lock_key, "finishing-worker", ex=5)
+
+    req = ChatMessageRequest(
+        conversation_id=conv.id,
+        message="Please confirm slot",
+        request_id=req_id,
+    )
+    service = ChatService(orchestrator=make_mock_orchestrator(), lock_acquire_timeout=0.15)
+
+    async with async_session_factory() as db:
+        recovered = await service.handle_chat_turn(db=db, business_id=biz.id, request=req)
+
+    assert recovered.conversation_id == conv.id
+    assert recovered.message.id == reply_msg.id
+    assert recovered.message.content == "Your slot is confirmed."
+
+
+@pytest.mark.asyncio
+async def test_concurrent_distinct_chat_requests_do_not_block_or_503():
+    """Concurrent turns with distinct request_ids in the same conversation complete without lock 503."""
+    async with async_session_factory() as db_setup:
+        biz = await create_test_business(db_setup, "Concurrent Distinct Chat Biz")
+        conv = await conversation_repository.create_conversation(
+            db_setup, business_id=biz.id, channel=ConversationChannel.WEB.value
+        )
+        await db_setup.commit()
+
+    async def slow_turn(*args, **kwargs):
+        await asyncio.sleep(0.15)
+        turn_in = kwargs.get("turn_input") or args[1]
+        return AgentTurnOutput(
+            response=f"Reply to: {turn_in.message}",
+            language=LanguageCode.EN,
+            intent=IntentType.APPOINTMENT,
+            agent=AgentType.BOOKING,
+            confidence=0.9,
+        )
+
+    mock_orch = MagicMock(spec=AIOrchestrator)
+    mock_orch.handle_turn = AsyncMock(side_effect=slow_turn)
+    service = ChatService(orchestrator=mock_orch, lock_acquire_timeout=0.2)
+
+    async def run_turn(msg: str):
+        async with async_session_factory() as db:
+            return await service.handle_chat_turn(
+                db=db,
+                business_id=biz.id,
+                request=ChatMessageRequest(
+                    conversation_id=conv.id,
+                    message=msg,
+                    request_id=uuid.uuid4(),
+                ),
+            )
+
+    res1, res2 = await asyncio.gather(run_turn("Message A"), run_turn("Message B"))
+    assert res1.message.content == "Reply to: Message A"
+    assert res2.message.content == "Reply to: Message B"

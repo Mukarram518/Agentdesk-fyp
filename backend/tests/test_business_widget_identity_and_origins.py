@@ -115,6 +115,7 @@ def test_migration_0011_chain_and_definition():
         "0011_public_widget_identity",
         "0012_leads_table",
         "0013_lead_notification_outbox",
+        "0014_appointments_table",
     )
 
     mig_path = os.path.join(backend_dir, "alembic", "versions", "0011_public_widget_identity.py")

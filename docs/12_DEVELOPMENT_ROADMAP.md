@@ -1485,7 +1485,7 @@ Automated tests and manual end-to-end verification (chat qualification in Englis
 
 
 
-Implement appointment management independently of Google Calendar.
+Implement internal appointment management independently of Google Calendar (requiring no Google account).
 
 
 
@@ -1493,21 +1493,19 @@ Implement appointment management independently of Google Calendar.
 
 
 
-\* availability lookup
+\* availability lookup (business IANA `timezone`, default `Asia/Karachi`, and structured weekday `operating_hours` JSONB)
 
-\* appointment creation
+\* appointment creation (default `30` minutes configurable, storing `duration_minutes`)
 
-\* rescheduling
+\* rescheduling & cancellation (with customer ownership verification across business + conversation + customer identity for chat actions)
 
-\* cancellation
+\* owner list & detail inbox + status lifecycle management under canonical prefix `/api/v1/appointments`
 
-\* confirmation
+\* lowercase statuses (`pending`, `confirmed`, `rescheduled`, `cancelled`, `completed`) with initial `confirmed` only after customer confirmation; `cancelled` and `completed` do not block availability
 
-\* customer details
+\* customer validation (`customer_name` required, at least one of phone/email required via shared contact validator)
 
-\* service details
-
-\* timezone-aware datetime handling
+\* Booking Agent local tools (`check_appointment_availability`, `create_appointment`, `reschedule_appointment`, `cancel_appointment`) gated by existing `chat_enabled` (no separate `booking_enabled` toggle) and confirmation guardrails
 
 
 
@@ -1521,9 +1519,23 @@ Implement:
 
 ```text
 
-Appointment
+Appointment (appointments) + Business booking configuration (`timezone`, `operating_hours`, `default_appointment_duration_minutes`)
 
 ```
+
+
+
+Enforce one active appointment per business at a time (`pending`, `confirmed`, `rescheduled`) via database-level overlap protection. Keep `google_event_id` nullable (`NULL` in Phase 9).
+
+
+
+\## Security
+
+
+
+\* Owner API endpoints (`/api/v1/appointments`) require authenticated business-owner authorization (`require_business_owner`).
+
+\* Customer chat/booking tool mutations strictly verify business, conversation, and customer ownership.
 
 
 
@@ -1531,11 +1543,7 @@ Appointment
 
 
 
-The system can manage appointments using its own domain model.
-
-
-
-This phase must work before depending on Google Calendar.
+The system can manage appointments end-to-end (availability, booking, rescheduling, cancellation, owner dashboard management, concurrency overlap prevention) using its own domain model without requiring Google Calendar.
 
 
 
@@ -1543,7 +1551,7 @@ This phase must work before depending on Google Calendar.
 
 
 
-\# 16. Phase 10 — Google Calendar Integration
+\# 16. Phase 10 — Google Calendar Integration (Optional)
 
 
 
@@ -1551,7 +1559,7 @@ This phase must work before depending on Google Calendar.
 
 
 
-Connect AgentDesk appointments to Google Calendar.
+Optionally connect AgentDesk appointments to Google Calendar while keeping Phase 9 local booking and Email notifications completely independent.
 
 
 
@@ -1559,21 +1567,19 @@ Connect AgentDesk appointments to Google Calendar.
 
 
 
-\* Google OAuth
+\* In-app Google Calendar Connect / Disconnect option per business for the owner's **preferred Google account**
 
-\* secure token storage
+\* Owner may connect a Google account different from their AgentDesk login email (completely separate from Google Sign-In)
 
-\* calendar discovery/configuration
+\* Separate, independent notification integration (`notification_email` configurable separately from both login email and Google Calendar account; Google Calendar and email notifications remain separate integrations)
 
-\* availability
+\* Secure encrypted OAuth token storage
 
-\* event creation
+\* Calendar discovery/configuration
 
-\* event update
+\* Availability sync (combining local overlap rules with connected calendar busy intervals)
 
-\* event cancellation
-
-\* synchronization
+\* External event creation, update, cancellation, and `google_event_id` synchronization
 
 
 
@@ -1585,19 +1591,19 @@ Connect AgentDesk appointments to Google Calendar.
 
 Customer
 
-&#x20;↓
+ ↓
 
 Booking Tool
 
-&#x20;↓
+ ↓
 
-Appointment Service
+Appointment Service (local PostgreSQL overlap protection)
 
-&#x20;↓
+ ↓ [when Google Calendar connected]
 
 Google Calendar Provider
 
-&#x20;↓
+ ↓
 
 Google Calendar
 
@@ -1613,11 +1619,11 @@ Google Calendar
 
 \* never expose tokens to frontend
 
-\* validate OAuth state
+\* validate OAuth state and owner authorization (`require_business_owner`)
 
 \* use minimum required scopes
 
-\* handle revoked access
+\* handle revoked access and optional disconnected state safely
 
 
 
@@ -1625,7 +1631,7 @@ Google Calendar
 
 
 
-A customer can request an appointment and the corresponding calendar event is created correctly.
+A business owner can connect/disconnect their preferred Google account in-app (without affecting AgentDesk login or email notifications), and booked/updated/cancelled appointments synchronize with that connected Google Calendar when enabled.
 
 
 

@@ -70,6 +70,8 @@ export async function getPreviewToken(
  * 1. Transmits widget token strictly in X-Widget-Token header.
  * 2. NEVER manually sets Origin header (browser injects this header automatically).
  */
+export const DEFAULT_CHAT_TURN_TIMEOUT_MS = 45000;
+
 export async function sendChatMessage(
   token: string,
   payload: ChatMessageRequest,
@@ -84,7 +86,7 @@ export async function sendChatMessage(
     headers: {
       "X-Widget-Token": token.trim(),
     },
-    timeoutMs: options.timeoutMs,
+    timeoutMs: options.timeoutMs ?? DEFAULT_CHAT_TURN_TIMEOUT_MS,
     cache: "no-store",
   });
 }

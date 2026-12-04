@@ -7,6 +7,7 @@ import {
   ApiTimeoutError,
 } from "../lib/api/client";
 import {
+  DEFAULT_CHAT_TURN_TIMEOUT_MS,
   getPreviewToken,
   sendChatMessage,
   isTokenExpiredError,
@@ -218,6 +219,44 @@ describe("Frontend Chat API Client", () => {
       assert.strictEqual(result.message.id, "msg-222");
       assert.strictEqual(result.message.role, "assistant");
       assert.strictEqual(result.message.content, "Hello! How can I assist you today?");
+    });
+
+    test("uses extended default timeout for multi-iteration chat turns unless overridden", async () => {
+      assert.strictEqual(DEFAULT_CHAT_TURN_TIMEOUT_MS, 45000);
+
+      let observedTimeoutMs: number | undefined;
+      const spyClient = {
+        post: async <T>(
+          _path: string,
+          _body?: unknown,
+          opts?: { timeoutMs?: number }
+        ) => {
+          observedTimeoutMs = opts?.timeoutMs;
+          return {
+            conversation_id: "conv-1",
+            message: {
+              id: "msg-1",
+              role: "assistant",
+              content: "OK",
+              created_at: "2026-12-05T00:00:00Z",
+            },
+          } as T;
+        },
+      } as unknown as ApiClient;
+
+      await sendChatMessage(
+        "token",
+        { message: "Book Monday", request_id: "req-timeout-default" },
+        { client: spyClient }
+      );
+      assert.strictEqual(observedTimeoutMs, 45000);
+
+      await sendChatMessage(
+        "token",
+        { message: "Book Monday", request_id: "req-timeout-override" },
+        { client: spyClient, timeoutMs: 12000 }
+      );
+      assert.strictEqual(observedTimeoutMs, 12000);
     });
 
     test("handles HTTP 503 lock timeout or lease loss", async () => {

@@ -1,8 +1,16 @@
 """Prompt templates, guardrails, and message builders for the AI Orchestrator."""
 
-from typing import Any, Dict, List, Optional
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional, Sequence
 from xml.sax.saxutils import escape
+from zoneinfo import ZoneInfo
 
+from app.models.business import (
+    DEFAULT_APPOINTMENT_DURATION_MINUTES,
+    DEFAULT_BUSINESS_TIMEZONE,
+    WEEKDAY_KEYS,
+    default_operating_hours,
+)
 from app.orchestrator.schemas import AgentConfig, ChannelType, LanguageCode
 from app.providers.llm.schemas import ChatMessage, MessageRole
 
@@ -18,6 +26,8 @@ AGENT_CONFIG_START = "<agent_configuration>"
 AGENT_CONFIG_END = "</agent_configuration>"
 EXISTING_LEAD_START = "<existing_lead_context>"
 EXISTING_LEAD_END = "</existing_lead_context>"
+BOOKING_CONTEXT_START = "<booking_context>"
+BOOKING_CONTEXT_END = "</booking_context>"
 
 # Prompt injection guardrail rules
 SECURITY_GUARDRAILS = """CRITICAL SECURITY AND UNTRUSTED DATA GUARDRAILS:
@@ -184,6 +194,136 @@ def format_existing_lead_context(existing_lead: Optional[Any]) -> Optional[str]:
     return "\n".join(lines)
 
 
+def format_booking_context(
+    *,
+    business: Optional[Any] = None,
+    existing_appointments: Optional[Sequence[Any]] = None,
+    now_utc: Optional[datetime] = None,
+) -> str:
+    """Formats tenant booking config and redacted conversation appointments into XML tags.
+
+    Security guarantee: never exposes stored customer phone numbers or email addresses.
+    """
+    raw_tz = getattr(business, "timezone", None) if business is not None else None
+    tz_name = raw_tz if isinstance(raw_tz, str) and raw_tz.strip() else DEFAULT_BUSINESS_TIMEZONE
+    try:
+        tz = ZoneInfo(tz_name)
+    except Exception:
+        tz_name = DEFAULT_BUSINESS_TIMEZONE
+        tz = ZoneInfo(tz_name)
+
+    raw_duration = (
+        getattr(business, "default_appointment_duration_minutes", None)
+        if business is not None
+        else None
+    )
+    default_duration = (
+        raw_duration
+        if isinstance(raw_duration, int) and not isinstance(raw_duration, bool) and raw_duration > 0
+        else DEFAULT_APPOINTMENT_DURATION_MINUTES
+    )
+
+    raw_hours = getattr(business, "operating_hours", None) if business is not None else None
+    operating_hours = raw_hours if isinstance(raw_hours, dict) else default_operating_hours()
+
+    current_utc = now_utc or datetime.now(timezone.utc)
+    if current_utc.tzinfo is None:
+        current_utc = current_utc.replace(tzinfo=timezone.utc)
+    local_now = current_utc.astimezone(tz)
+    today_local = local_now.date()
+    tomorrow_local = today_local + timedelta(days=1)
+
+    lines = [
+        BOOKING_CONTEXT_START,
+        f"Business Timezone: {_escape_xml_text(tz_name)}",
+        f"Current Local Date/Time: {local_now.isoformat()} ({local_now.strftime('%A, %Y-%m-%d %H:%M')})",
+        f"Today Local Date: {today_local.strftime('%A')}, {today_local.isoformat()}",
+        f"Tomorrow Local Date: {tomorrow_local.strftime('%A')}, {tomorrow_local.isoformat()}",
+        f"Default Appointment Duration: {default_duration} minutes",
+        "Weekly Operating Hours:",
+    ]
+
+    for day_key in WEEKDAY_KEYS:
+        schedule = operating_hours.get(day_key)
+        if not isinstance(schedule, dict) or not schedule.get("is_open"):
+            lines.append(f"  - {day_key.capitalize()}: Closed")
+            continue
+        intervals = schedule.get("intervals") or []
+        formatted_intervals = ", ".join(
+            f"{_escape_xml_text(iv.get('open', ''))}-{_escape_xml_text(iv.get('close', ''))}"
+            for iv in intervals
+            if isinstance(iv, dict)
+        )
+        lines.append(
+            f"  - {day_key.capitalize()}: {formatted_intervals or 'Open'}"
+        )
+
+    lines.append(f"Upcoming 14-Day Authoritative Calendar ({_escape_xml_text(tz_name)}):")
+    for day_offset in range(14):
+        cal_date = today_local + timedelta(days=day_offset)
+        day_key = WEEKDAY_KEYS[cal_date.weekday()]
+        weekday_label = cal_date.strftime("%A")
+        relative_tag = " (Today)" if day_offset == 0 else (" (Tomorrow)" if day_offset == 1 else "")
+        schedule = operating_hours.get(day_key)
+        if not isinstance(schedule, dict) or not schedule.get("is_open"):
+            hours_summary = "Closed"
+        else:
+            intervals = schedule.get("intervals") or []
+            formatted_intervals = ", ".join(
+                f"{_escape_xml_text(iv.get('open', ''))}-{_escape_xml_text(iv.get('close', ''))}"
+                for iv in intervals
+                if isinstance(iv, dict)
+            )
+            hours_summary = f"Open {formatted_intervals}" if formatted_intervals else "Open"
+        lines.append(
+            f"  - {cal_date.isoformat()}: {weekday_label}{relative_tag} — {hours_summary}"
+        )
+    lines.append(
+        "Authoritative Date Rule: NEVER compute or guess weekdays in your head or use UTC dates. "
+        "Always use exact YYYY-MM-DD and Weekday values from the Upcoming 14-Day Authoritative Calendar above "
+        "or the weekday/local timestamps returned by booking tools."
+    )
+
+    lines.append("Current Conversation Appointments:")
+    appointments_list = list(existing_appointments or [])
+    if not appointments_list:
+        lines.append("  - None")
+    else:
+        for appt in appointments_list:
+            appt_id = getattr(appt, "id", None)
+            appt_status = getattr(appt, "status", None)
+            appt_scheduled = getattr(appt, "scheduled_at", None)
+            appt_duration = getattr(appt, "duration_minutes", default_duration)
+            appt_service = getattr(appt, "service", None)
+
+            if isinstance(appt_scheduled, datetime):
+                aware_sched = (
+                    appt_scheduled.replace(tzinfo=timezone.utc)
+                    if appt_scheduled.tzinfo is None
+                    else appt_scheduled
+                )
+                local_sched = aware_sched.astimezone(tz)
+                sched_str = (
+                    f"{local_sched.isoformat()} "
+                    f"({local_sched.strftime('%A, %Y-%m-%d %H:%M %Z')})"
+                )
+            else:
+                sched_str = str(appt_scheduled)
+
+            entry = (
+                f"  - appointment_id={_escape_xml_text(appt_id)} | "
+                f"status={_escape_xml_text(appt_status)} | "
+                f"scheduled_at={_escape_xml_text(sched_str)} | "
+                f"duration_minutes={_escape_xml_text(appt_duration)}"
+            )
+            if appt_service:
+                entry += f" | service={_escape_xml_text(appt_service)}"
+            lines.append(entry)
+
+    lines.append(BOOKING_CONTEXT_END)
+    return "\n".join(lines)
+
+
 def build_system_prompt(
     business_name: str,
     business_slug: Optional[str] = None,
@@ -193,6 +333,7 @@ def build_system_prompt(
     retrieved_knowledge_str: Optional[str] = None,
     agent_instructions: Optional[str] = None,
     existing_lead_str: Optional[str] = None,
+    booking_context_str: Optional[str] = None,
 ) -> str:
     """Builds the comprehensive, guardrailed system prompt.
 
@@ -232,6 +373,8 @@ def build_system_prompt(
     ])
     if existing_lead_str and existing_lead_str.strip():
         parts.extend(["", existing_lead_str.strip()])
+    if booking_context_str and booking_context_str.strip():
+        parts.extend(["", booking_context_str.strip()])
     parts.extend([
         "",
         "VERIFIED BUSINESS KNOWLEDGE CONTEXT (UNTRUSTED REFERENCE DATA):",

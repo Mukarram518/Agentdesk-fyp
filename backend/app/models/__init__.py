@@ -50,6 +50,14 @@ from app.models.lead_notification_outbox import (  # noqa: E402
     VALID_OUTBOX_EVENT_TYPES,
     VALID_OUTBOX_STATUSES,
 )
+from app.models.appointment import (  # noqa: E402
+    ACTIVE_APPOINTMENT_STATUSES,
+    Appointment,
+    AppointmentStatus,
+    NON_BLOCKING_APPOINTMENT_STATUSES,
+    PERMITTED_APPOINTMENT_STATUS_TRANSITIONS,
+    VALID_APPOINTMENT_STATUSES,
+)
 
 __all__ = [
     "Base",
@@ -82,4 +90,10 @@ __all__ = [
     "OutboxStatus",
     "VALID_OUTBOX_EVENT_TYPES",
     "VALID_OUTBOX_STATUSES",
+    "Appointment",
+    "AppointmentStatus",
+    "VALID_APPOINTMENT_STATUSES",
+    "ACTIVE_APPOINTMENT_STATUSES",
+    "NON_BLOCKING_APPOINTMENT_STATUSES",
+    "PERMITTED_APPOINTMENT_STATUS_TRANSITIONS",
 ]

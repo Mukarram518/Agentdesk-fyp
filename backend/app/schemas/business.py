@@ -3,10 +3,14 @@
 import re
 import uuid
 from datetime import datetime
-from typing import List, Optional
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from typing import Any, Dict, List, Optional
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.core.widget_auth import validate_allowed_origins
+from app.models.business import (
+    validate_business_timezone,
+    validate_operating_hours,
+)
 
 
 class BusinessCreate(BaseModel):
@@ -187,3 +191,111 @@ class BusinessWidgetRotateResponse(BaseModel):
             widget_token_version=business.widget_token_version,
             updated_at=business.updated_at,
         )
+
+
+class BusinessOperatingHoursInterval(BaseModel):
+    """Single HH:MM-bounded open interval within a business weekday schedule."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    open: str
+    close: str
+
+
+class BusinessWeekdaySchedule(BaseModel):
+    """Structured operating-hours entry for one weekday."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    is_open: bool
+    intervals: List[BusinessOperatingHoursInterval] = Field(default_factory=list)
+
+
+class BusinessBookingSettingsResponse(BaseModel):
+    """Owner-facing representation of a business's booking timezone, operating hours, and duration."""
+
+    model_config = ConfigDict(
+        from_attributes=True,
+        extra="forbid",
+    )
+
+    business_id: uuid.UUID = Field(..., description="Authorized business tenant UUID.")
+    timezone: str = Field(..., description="Canonical IANA timezone name.")
+    operating_hours: Dict[str, BusinessWeekdaySchedule] = Field(
+        ...,
+        description="Structured weekday operating hours mapping.",
+    )
+    default_appointment_duration_minutes: int = Field(
+        ...,
+        gt=0,
+        description="Default appointment slot duration in minutes.",
+    )
+    updated_at: datetime = Field(..., description="Timestamp of last business settings update.")
+
+    @classmethod
+    def from_orm_business(cls, business) -> "BusinessBookingSettingsResponse":
+        """Constructs BusinessBookingSettingsResponse from an ORM Business model."""
+        return cls(
+            business_id=business.id,
+            timezone=business.timezone,
+            operating_hours=business.operating_hours,
+            default_appointment_duration_minutes=business.default_appointment_duration_minutes,
+            updated_at=business.updated_at,
+        )
+
+
+class BusinessBookingSettingsUpdate(BaseModel):
+    """Strict partial update payload for owner business booking configuration."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+        str_strip_whitespace=True,
+    )
+
+    timezone: Optional[str] = Field(
+        default=None,
+        description="Canonical IANA timezone identifier (e.g. 'Asia/Karachi').",
+    )
+    operating_hours: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Full 7-weekday operating_hours object.",
+    )
+    default_appointment_duration_minutes: Optional[int] = Field(
+        default=None,
+        gt=0,
+        description="Default positive appointment duration in minutes.",
+    )
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone_value(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        return validate_business_timezone(value)
+
+    @field_validator("operating_hours")
+    @classmethod
+    def validate_operating_hours_value(
+        cls, value: Optional[Dict[str, Any]]
+    ) -> Optional[Dict[str, Dict[str, Any]]]:
+        if value is None:
+            return None
+        return validate_operating_hours(value)
+
+    @field_validator("default_appointment_duration_minutes", mode="before")
+    @classmethod
+    def reject_bool_duration(cls, value: object) -> object:
+        if value is None:
+            return None
+        if isinstance(value, bool):
+            raise ValueError("default_appointment_duration_minutes must be a positive integer.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_non_empty_update(self) -> "BusinessBookingSettingsUpdate":
+        if not self.model_fields_set:
+            raise ValueError("At least one booking setting must be provided.")
+        for field_name in ("timezone", "operating_hours", "default_appointment_duration_minutes"):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null.")
+        return self

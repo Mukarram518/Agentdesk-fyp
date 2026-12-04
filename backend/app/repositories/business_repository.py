@@ -1,7 +1,7 @@
 """Business database repository."""
 
 import uuid
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -147,6 +147,31 @@ class BusinessRepository:
         )
         refreshed = await db.execute(refreshed_stmt)
         return refreshed.scalar_one_or_none()
+
+    async def update_booking_settings(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        timezone: Optional[str] = None,
+        operating_hours: Optional[Dict[str, Any]] = None,
+        default_appointment_duration_minutes: Optional[int] = None,
+    ) -> Optional[Business]:
+        """Updates booking timezone, operating_hours, and/or default duration within active transaction."""
+        business = await self.get_by_id(db, business_id=business_id, only_active=True)
+        if business is None:
+            return None
+
+        if timezone is not None:
+            business.timezone = timezone
+        if operating_hours is not None:
+            business.operating_hours = operating_hours
+        if default_appointment_duration_minutes is not None:
+            business.default_appointment_duration_minutes = default_appointment_duration_minutes
+
+        await db.flush()
+        await db.refresh(business)
+        return business
 
 
 business_repository = BusinessRepository()

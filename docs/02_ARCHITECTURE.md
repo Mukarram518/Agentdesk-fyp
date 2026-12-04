@@ -388,7 +388,9 @@ GET  /api/v1/appointments
 
 
 
-POST /api/v1/integrations/google/connect
+GET  /api/v1/integrations/google-calendar/connect
+
+POST /api/v1/integrations/google-calendar/disconnect
 
 
 
@@ -910,7 +912,7 @@ backend/
 
 │   │   ├── leads/
 
-│   │   ├── bookings/
+│   │   ├── appointments/
 
 │   │   ├── knowledge/
 
@@ -1814,7 +1816,7 @@ Owner notifications run automatically and asynchronously via ARQ after database 
 
 
 
-Appointment operations are handled by the Booking Service.
+Appointment operations are handled locally in Phase 9 by `AppointmentService` (using PostgreSQL + business timezone/operating hours, with zero Google Calendar dependency) and optionally synchronized in Phase 10 through `CalendarProvider`.
 
 
 
@@ -1844,31 +1846,27 @@ Flow:
 
 Customer
 
-&#x20;↓
+ ↓
 
-Agent
+BookingAgent (`chat_enabled=True`)
 
-&#x20;↓
+ ↓
 
-Booking Tool
+Booking Tool (`check_appointment_availability` / `create_appointment` / `reschedule_appointment` / `cancel_appointment`)
 
-&#x20;↓
+ ↓
 
-Booking Service
+Appointment Service (PostgreSQL lock + DB exclusion guard)
 
-&#x20;↓
+ ↓ [Phase 10 optional if business connected Google Calendar]
 
-Google Calendar Provider
-
-&#x20;↓
-
-Google Calendar
+Google Calendar Provider -> Google Calendar
 
 ```
 
 
 
-The backend remains responsible for authorization and validation.
+The backend remains responsible for authorization (`require_business_owner` for owner APIs; business + conversation + customer ownership checks for customer chat actions) and validation.
 
 
 
@@ -1900,7 +1898,7 @@ create\_lead
 
 update\_lead
 
-check\_calendar\_availability
+check\_appointment\_availability
 
 create\_appointment
 
@@ -2464,11 +2462,11 @@ Dashboard routes retain separate credentialed CORS restricted strictly to config
 
 
 
-\# 33. Google Calendar Architecture
+\# 33. Google Calendar Architecture (Phase 10 — Optional)
 
 
 
-OAuth flow:
+OAuth flow (in-app per-business Connect / Disconnect for owner's preferred Google account, independent of AgentDesk login email and independent of Email notifications):
 
 
 
@@ -2476,31 +2474,31 @@ OAuth flow:
 
 Owner
 
-&#x20;↓
+ ↓
 
-AgentDesk
+AgentDesk Settings UI (In-App Connect / Disconnect)
 
-&#x20;↓
+ ↓
 
-Google OAuth
+Google OAuth (Preferred Google Account)
 
-&#x20;↓
+ ↓
 
 Google Authorization
 
-&#x20;↓
+ ↓
 
 Authorization Code
 
-&#x20;↓
+ ↓
 
 Backend
 
-&#x20;↓
+ ↓
 
-Encrypted Refresh Token
+Encrypted Refresh Token (Server-Side)
 
-&#x20;↓
+ ↓
 
 Google Calendar Provider
 
@@ -2512,7 +2510,7 @@ Calendar credentials must be encrypted at rest.
 
 
 
-Calendar operations must occur through the provider adapter.
+Calendar operations must occur through the provider adapter only when the business has connected Google Calendar.
 
 
 

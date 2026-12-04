@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useEffect } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardHeader, CardTitle } from "@/components/ui/Card";
@@ -19,6 +20,15 @@ import { useAuth } from "@/lib/auth/AuthContext";
 import { useBusiness } from "@/lib/business/BusinessContext";
 import { BusinessOnboardingModal } from "@/components/business/BusinessOnboardingModal";
 import { ChatPreviewDrawer } from "@/components/chat";
+import {
+  useAppointments,
+  useBookingSettings,
+} from "@/lib/appointments/use-appointments";
+import {
+  formatAppointmentDateTime,
+  getAppointmentStatusMeta,
+  resolveSafeTimeZone,
+} from "@/components/appointments/appointment-formatters";
 
 export default function DashboardPage() {
   const router = useRouter();
@@ -32,6 +42,28 @@ export default function DashboardPage() {
   const [isOnboardingModalOpen, setIsOnboardingModalOpen] = useState(false);
   const [isChatDrawerOpen, setIsChatDrawerOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<"all" | "conversations" | "leads" | "appointments">("all");
+
+  const canAccessOwnerBooking =
+    Boolean(isAuthenticated && currentBusiness) &&
+    (!currentBusiness?.role || currentBusiness.role === "owner");
+
+  const {
+    appointments: dashboardAppointments,
+    total: dashboardAppointmentsTotal,
+    isLoading: isDashboardAppointmentsLoading,
+  } = useAppointments(
+    { sort: "scheduled_at", order: "asc", limit: 5, offset: 0 },
+    { businessId: currentBusiness?.id ?? null, enabled: canAccessOwnerBooking }
+  );
+
+  const { settings: dashboardBookingSettings } = useBookingSettings({
+    businessId: currentBusiness?.id ?? null,
+    enabled: canAccessOwnerBooking,
+  });
+
+  const dashboardBookingTimezone = resolveSafeTimeZone(
+    dashboardBookingSettings?.timezone
+  );
 
   useEffect(() => {
     if (!isLoading && !isAuthenticated) {
@@ -286,12 +318,25 @@ export default function DashboardPage() {
               </div>
             </div>
             <div className="flex items-baseline gap-2">
-              <span className="text-2xl font-bold text-main-text tracking-tight">0</span>
+              <span className="text-2xl font-bold text-main-text tracking-tight">
+                {isDashboardAppointmentsLoading && dashboardAppointmentsTotal === 0
+                  ? "…"
+                  : dashboardAppointmentsTotal}
+              </span>
               <span className="text-xs text-secondary-text">scheduled</span>
             </div>
-            <div className="mt-3 flex items-center gap-1.5 text-[11px] text-muted-text">
-              <span className="w-1.5 h-1.5 rounded-full bg-border-main" />
-              <span>Calendar ready for sync</span>
+            <div className="mt-3 flex items-center justify-between gap-2 text-[11px] text-muted-text">
+              <div className="flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-cherry/60" />
+                <span>Local booking active</span>
+              </div>
+              <Link
+                href="/appointments"
+                onClick={(e) => e.stopPropagation()}
+                className="text-cherry font-medium hover:underline"
+              >
+                Open
+              </Link>
             </div>
           </div>
         </section>
@@ -367,16 +412,70 @@ export default function DashboardPage() {
                   <AppointmentsIcon className="w-4 h-4 text-cherry" />
                   <CardTitle>Upcoming appointments</CardTitle>
                 </div>
-                <Badge variant="outline">0 Total</Badge>
+                <Badge variant="outline">{dashboardAppointmentsTotal} Total</Badge>
               </CardHeader>
-              <div className="flex-1 flex flex-col justify-center">
-                <EmptyState
-                  icon={<AppointmentsIcon className="w-6 h-6" />}
-                  title="No upcoming bookings"
-                  description="Customer bookings and appointment slots coordinated by your AI agent will be displayed here."
-                  actionText="Configure booking hours"
-                />
-              </div>
+              {dashboardAppointments.length > 0 ? (
+                <div className="flex-1 flex flex-col justify-between gap-3">
+                  <div className="space-y-2">
+                    {dashboardAppointments.slice(0, 3).map((appt) => {
+                      const statusMeta = getAppointmentStatusMeta(appt.status);
+                      return (
+                        <div
+                          key={appt.id}
+                          className="p-2.5 rounded-lg border border-border-soft bg-warm-ivory/60 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p dir="auto" className="font-medium text-main-text truncate">
+                              {appt.customer_name}
+                            </p>
+                            <p className="text-[11px] text-secondary-text truncate">
+                              {formatAppointmentDateTime(
+                                appt.scheduled_at,
+                                dashboardBookingTimezone
+                              )}
+                            </p>
+                          </div>
+                          <Badge variant={statusMeta.variant} className="shrink-0">
+                            {statusMeta.label}
+                          </Badge>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 pt-2 border-t border-border-soft">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => router.push("/appointments/settings")}
+                    >
+                      Booking Hours
+                    </Button>
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      onClick={() => router.push("/appointments")}
+                    >
+                      View Appointments
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div className="flex-1 flex flex-col justify-center">
+                  <EmptyState
+                    icon={<AppointmentsIcon className="w-6 h-6" />}
+                    title="No upcoming bookings"
+                    description="Customer bookings and appointment slots coordinated by your AI agent will be displayed here."
+                    actionText={canAccessOwnerBooking ? "Configure booking hours" : undefined}
+                    onAction={
+                      canAccessOwnerBooking
+                        ? () => router.push("/appointments/settings")
+                        : undefined
+                    }
+                  />
+                </div>
+              )}
             </Card>
           )}
         </section>

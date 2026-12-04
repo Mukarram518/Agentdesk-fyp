@@ -1350,11 +1350,11 @@ The application should:
 
 
 
-\# 31. Google Calendar Integration
+\# 31. Google Calendar Integration (Phase 10 — Optional)
 
 
 
-Google Calendar is used for appointment booking.
+Phase 9 local appointment booking works completely **without** Google Calendar or a Google account (`appointments.google_event_id` remains `NULL`). In **Phase 10**, Google Calendar is an optional per-business synchronization integration.
 
 
 
@@ -1362,7 +1362,7 @@ Capabilities:
 
 
 
-\* Read availability.
+\* Read external calendar busy slots alongside local booking rules.
 
 \* Create event.
 
@@ -1370,9 +1370,9 @@ Capabilities:
 
 \* Cancel event.
 
-\* Store Google event ID.
+\* Store Google event ID (`google_event_id`).
 
-\* Associate appointments with businesses.
+\* Associate connected calendars strictly with the authorized business.
 
 
 
@@ -1380,11 +1380,17 @@ Capabilities:
 
 
 
-\# 32. Google OAuth
+\# 32. Google OAuth (Per-Business Connect / Disconnect)
 
 
 
-Business owners connect their Google account through OAuth.
+In **Phase 10**, AgentDesk provides an in-app Connect and Disconnect option for each business owner to link their **preferred Google account** for Google Calendar integration.
+
+
+
+* **Account Independence:** The connected Google account for Google Calendar does **not** have to match the owner's AgentDesk login email (and is completely separate from Google Sign-In authentication).
+* **Integration Independence:** Connecting or disconnecting Google Calendar is completely independent of email notification delivery (`EmailProvider` and `notification_email`).
+* **Per-Business Scope:** Each business manages its own connection state and encrypted refresh token (`require_business_owner`).
 
 
 
@@ -1396,41 +1402,41 @@ Flow:
 
 Owner
 
-&#x20; |
+  |
 
-&#x20; v
+  v
 
-AgentDesk
+AgentDesk Settings UI (In-App Connect / Disconnect)
 
-&#x20; |
+  |
 
-&#x20; v
+  v
 
-Google OAuth
+Google OAuth (Preferred Google Account)
 
-&#x20; |
+  |
 
-&#x20; v
+  v
 
 Authorization
 
-&#x20; |
+  |
 
-&#x20; v
+  v
 
 Authorization Code
 
-&#x20; |
+  |
 
-&#x20; v
+  v
 
 Backend
 
-&#x20; |
+  |
 
-&#x20; v
+  v
 
-Tokens
+Encrypted Refresh Token (Server-Side)
 
 ```
 
@@ -1520,7 +1526,7 @@ The booking service depends on this interface.
 
 
 
-\# 35. Appointment Booking Flow
+\# 35. Appointment Booking Flow (Phase 9 Local-First; Phase 10 Optional Sync)
 
 
 
@@ -1528,65 +1534,53 @@ The booking service depends on this interface.
 
 Customer
 
-&#x20;  |
+   |
 
-&#x20;  v
+   v
 
 "Book appointment"
 
-&#x20;  |
+   |
 
-&#x20;  v
+   v
 
-Orchestrator
+Orchestrator -> BookingAgent (`chat_enabled=True`)
 
-&#x20;  |
+   |
 
-&#x20;  v
+   v
 
-Booking Tool
+check_appointment_availability (business timezone & weekday operating hours, 30-min default)
 
-&#x20;  |
+   |
 
-&#x20;  v
+   v
 
-Calendar Availability
+Available Slots (`cancelled`/`completed` do not block)
 
-&#x20;  |
+   |
 
-&#x20;  v
+   v
 
-Available Slots
+Customer Selects Slot & Confirms (+ name and phone/email)
 
-&#x20;  |
+   |
 
-&#x20;  v
+   v
 
-Customer Selects Slot
+create_appointment (status='confirmed', PostgreSQL overlap lock + DB exclusion)
 
-&#x20;  |
+   |
 
-&#x20;  v
+   v
 
-Confirmation
-
-&#x20;  |
-
-&#x20;  v
-
-Create Google Event
-
-&#x20;  |
-
-&#x20;  v
-
-Store Appointment
+[Phase 10 optional if Google Calendar connected]: Create Google Event -> store google_event_id
 
 ```
 
 
 
-The backend must validate all appointment details.
+The backend must validate all appointment details (`customer_name` required, at least one of phone/email validated via shared contact validator, business operating hours, timezone).
 
 
 
@@ -1598,7 +1592,7 @@ The backend must validate all appointment details.
 
 
 
-The system must re-check availability immediately before creating an appointment.
+The system enforces **one active appointment per business at a time** at the database layer (`pending`, `confirmed`, `rescheduled` block overlap; `cancelled` and `completed` do not) and re-checks availability inside the booking transaction before persisting.
 
 
 
@@ -1608,19 +1602,19 @@ Example:
 
 ```text id="yrq4gk"
 
-Check availability
+Check availability (`check_appointment_availability`)
 
-&#x20;     ↓
+      ↓
 
-Customer confirms
+Customer confirms slot
 
-&#x20;     ↓
+      ↓
 
-Re-check availability
+Acquire DB overlap guard & re-check PostgreSQL (+ Phase 10 calendar if connected)
 
-&#x20;     ↓
+      ↓
 
-Create event
+Persist local Appointment (enforced by PostgreSQL exclusion constraint)
 
 ```
 
@@ -1682,67 +1676,36 @@ Internal logs should contain the diagnostic context without exposing credentials
 
 
 
-\# 38. Calendar Time Zones
+\# 38. Booking & Calendar Time Zones
 
+Appointment times must be timezone-aware (`TIMESTAMPTZ` in PostgreSQL).
 
-
-Appointment times must be timezone-aware.
-
-
-
-The business configuration should define the business timezone.
-
-
-
-For Pakistan-based FYP testing, the expected timezone may be:
-
-
+The business configuration stores an editable IANA `timezone` per business, defaulting to:
 
 ```text id="xj99m0"
-
 Asia/Karachi
-
 ```
-
-
 
 The system must not rely on the server's local timezone.
 
+All persisted timestamps should use a consistent UTC timezone-aware strategy while converting slots using the business's configured IANA timezone.
 
+---
 
-All persisted timestamps should use a consistent timezone-aware strategy.
+\# 39. Business Operating Hours & Default Slot Duration
 
-
-
-\---
-
-
-
-\# 39. Business Hours
-
-
-
-Calendar availability must respect configured business hours where applicable.
-
-
+Availability lookup and booking validation must enforce the business's structured weekday `operating_hours` JSONB schedule and configurable `default_appointment_duration_minutes` (`30` minutes default, stored per appointment in `duration_minutes`).
 
 Example:
 
-
-
 ```text id="zv9jgz"
-
 Business:
-
-Monday–Saturday
-
-09:00–20:00
-
+Timezone: Asia/Karachi
+Default Slot Duration: 30 minutes
+Monday–Saturday: 09:00–20:00 (Sunday closed)
 ```
 
-
-
-The booking service should avoid offering slots outside configured hours unless explicitly allowed by the business configuration.
+The appointment service must reject slots outside configured weekday operating hours unless explicitly overridden by owner-configured rules.
 
 
 
@@ -1750,7 +1713,7 @@ The booking service should avoid offering slots outside configured hours unless 
 
 
 
-\# 40. Email Integration
+\# 40. Email Integration (Separate from Google Calendar)
 
 
 
@@ -1768,9 +1731,13 @@ Email may be used for:
 
 
 
-The email provider must also be abstracted.
+Architecture boundaries:
 
-Development and automated testing use `MockEmailProvider` or `ConsoleEmailProvider` (requiring zero paid email dependency locally). Production uses an SMTP or HTTP `EmailProvider` adapter.
+
+
+* **Independent Integration:** Email notification delivery (`EmailProvider`) and Google Calendar (`CalendarProvider`) are completely separate integrations—enabling, configuring, connecting, or disconnecting Google Calendar has zero effect on email notification delivery or credentials, and vice versa.
+* **Configurable Recipient:** The notification recipient email (`businesses.notification_email`) is configurable separately from both the owner's AgentDesk login email and any connected Google Calendar account (falling back to the active owner's verified email only when no custom notification recipient is configured).
+* Development and automated testing use `MockEmailProvider` or `ConsoleEmailProvider` (requiring zero paid email dependency locally). Production uses an SMTP or HTTP `EmailProvider` adapter.
 
 
 
@@ -1886,7 +1853,7 @@ Durable outbox, recovery, retry, and privacy guarantees (`backend/app/models/lea
 \* **Recovery workflow:** Even if Redis is down during `LeadService.create\_lead`, the outbox row remains committed in PostgreSQL. Scheduled ARQ cron `recover\_pending\_lead\_notifications` runs at worker startup and every 30s, claiming bounded batches (`batch\_size=20`) via PostgreSQL `SELECT ... FOR UPDATE SKIP LOCKED` and recovering stale `processing` locks older than `120s` after worker crashes.
 \* **Retry & exponential backoff:** Transient delivery failures schedule `next\_attempt\_at = now + min(900s, 30s * 2^(attempts-1))` up to `MAX\_OUTBOX\_ATTEMPTS=5`, avoiding infinite retry loops. Permanent errors (missing/invalid owner email, inactive business, invalid production config, exhausted stale crashes) move directly to `permanently\_failed` with sanitized errors (zero customer PII).
 \* **ARQ registration:** `notify\_owner\_new\_lead` (`functions`) and `recover\_pending\_lead\_notifications` (`cron\_jobs`) are registered in `WorkerSettings`.
-\* **Owner & tenant isolation:** Outbox rows carry composite FK `(lead\_id, business\_id) -> leads(id, business\_id)`, and workers resolve recipients strictly from `BusinessMember(role="owner")` joined to active `User.email` records. Customer-provided contact fields are never used as owner recipients.
+\* **Owner & tenant isolation:** Outbox rows carry composite FK `(lead\_id, business\_id) -> leads(id, business\_id)`, and workers resolve alert recipients strictly from backend business settings—using `businesses.notification\_email` when configured (separately from login email and Google Calendar account), or falling back to active `BusinessMember(role="owner")` joined to active `User.email`. Customer-provided contact fields are never used as owner recipients.
 \* **Delivery limitation:** Because external SMTP acceptance and PostgreSQL commits span separate systems without distributed 2PC, this architecture guarantees **at-least-once delivery** with durable recovery and strong duplicate guards—not mathematical exactly-once semantics across a crash strictly between remote SMTP acceptance and database commit.
 \* **Local testing:** Start Redis + ARQ worker (`arq app.worker.settings.WorkerSettings`) with `EMAIL\_PROVIDER=console` for privacy-safe console delivery logs, or run `pytest tests/test\_lead\_notifications.py` with `MockEmailProvider` and PostgreSQL outbox recovery tests.
 

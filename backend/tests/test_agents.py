@@ -146,7 +146,15 @@ def test_booking_agent_attributes_and_allowlist():
     assert agent.agent_type == AgentType.BOOKING
     assert agent.name == "BookingAgent"
     assert "appointment" in agent.description.lower() or "booking" in agent.description.lower()
-    assert agent.allowed_tools == frozenset({"search_knowledge"})
+    assert agent.allowed_tools == frozenset(
+        {
+            "search_knowledge",
+            "check_appointment_availability",
+            "create_appointment",
+            "reschedule_appointment",
+            "cancel_appointment",
+        }
+    )
     assert agent.allowed_tools == AGENT_TOOL_ALLOWLISTS[AgentType.BOOKING]
 
 
@@ -159,6 +167,10 @@ def test_booking_agent_confirmation_safety_rule():
     assert "CRITICAL CONFIRMATION RULE" in instructions
     assert "NEVER tell the customer that their appointment is 'booked', 'confirmed', or 'scheduled'" in instructions
     assert "unless an authorized backend system tool has successfully executed" in instructions
+    assert "check_appointment_availability" in instructions
+    assert "create_appointment" in instructions
+    assert "reschedule_appointment" in instructions
+    assert "cancel_appointment" in instructions
 
 
 def test_booking_agent_instructions_multilingual():
@@ -270,6 +282,16 @@ def test_agent_registry_allowlist_consistency():
         if agent_type == AgentType.LEAD:
             assert agent.allowed_tools == frozenset(
                 {"search_knowledge", "create_lead", "update_lead"}
+            )
+        elif agent_type == AgentType.BOOKING:
+            assert agent.allowed_tools == frozenset(
+                {
+                    "search_knowledge",
+                    "check_appointment_availability",
+                    "create_appointment",
+                    "reschedule_appointment",
+                    "cancel_appointment",
+                }
             )
         else:
             assert agent.allowed_tools == frozenset({"search_knowledge"})

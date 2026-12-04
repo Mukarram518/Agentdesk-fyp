@@ -500,15 +500,17 @@ The backend must establish the AgentDesk session only after successful validatio
 
 
 
-\# 13. Google OAuth Integration
+\# 13. Google OAuth Integration (Phase 10 Optional Calendar)
 
 
 
-Google Calendar OAuth is separate from ordinary Google sign-in.
+Google Calendar OAuth is separate from ordinary Google sign-in and separate from email notification settings.
 
 
 
-Calendar authorization may grant additional permissions.
+* Owners must be able to connect or disconnect **their preferred Google account** in-app per business (`require_business_owner`), and that Google account must **not** be assumed or required to match the AgentDesk login email.
+* Phase 9 appointment booking operates locally without any Google account connection.
+* Google Calendar OAuth tokens must never trigger or modify email notification recipients (`notification_email` / `EmailProvider`).
 
 
 
@@ -518,7 +520,7 @@ The system must clearly distinguish:
 
 ```text id="v8f2tq"
 
-Google Sign-In
+Google Sign-In (Authentication — owners.email / google_sub)
 
 ```
 
@@ -530,7 +532,19 @@ from:
 
 ```text id="m2v8r6"
 
-Google Calendar Authorization
+Google Calendar Authorization (Phase 10 Business Integration — any owner-chosen Google account)
+
+```
+
+
+
+and from:
+
+
+
+```text id="n3e7p1"
+
+Email Notification Delivery (EmailProvider + businesses.notification_email)
 
 ```
 
@@ -1132,15 +1146,13 @@ Example:
 
 | Lead         | Lead capture/update (`create\_lead`, `update\_lead`; notifications queued post-commit via ARQ, never as an AI tool) |
 
-| Booking      | Calendar availability/create/update/cancel    |
-
+| Booking      | Local availability/create/reschedule/cancel (`check_appointment_availability`, `create_appointment`, `reschedule_appointment`, `cancel_appointment`) via `chat_enabled`; optional Phase 10 Google Calendar sync |
 | Voice        | Shared capabilities according to active agent |
-
 | Orchestrator | Routing only                                  |
 
 
 
-A disabled agent must not execute its tools.
+A disabled agent (`chat_enabled = false` for Chat/Booking) must not execute its tools.
 
 
 
@@ -1174,21 +1186,19 @@ Backend checks:
 
 
 
-\* Date
+\* Business timezone (`Asia/Karachi` default, editable IANA)
 
-\* Time
+\* Structured weekday operating hours & slot duration (`duration_minutes`, default `30`)
 
-\* Timezone
+\* Customer details (`customer_name` required; at least one of phone/email validated)
 
-\* Business hours
+\* Customer ownership (business + conversation + customer ownership verification for reschedule/cancel)
 
-\* Service
+\* PostgreSQL active slot overlap protection (one active appointment per business at a time; `cancelled`/`completed` do not block)
 
-\* Customer details
+\* `[Phase 10 optional if connected]`: Google Calendar availability
 
-\* Calendar availability
-
-\* Business permissions
+\* Business permissions (`chat_enabled` for Booking Agent; `require_business_owner` for owner APIs)
 
 
 
@@ -2794,27 +2804,17 @@ The same principle applies to WhatsApp and storage.
 
 
 
-Before creating an appointment:
+Before creating, rescheduling, or cancelling an appointment:
 
 
 
-1\. Resolve current business.
-
-2\. Validate customer details.
-
-3\. Validate requested time.
-
-4\. Validate business hours.
-
-5\. Check calendar.
-
-6\. Re-check availability.
-
-7\. Create event.
-
-8\. Store local appointment.
-
-9\. Return safe confirmation.
+1. Resolve current business server-side (`require_business_owner` for owner dashboard APIs; verified `ToolExecutionContext.business_id` for AI tools).
+2. Validate `customer_name` (required) and at least one of phone/email via shared contact validation; for customer-initiated reschedule/cancel, verify business, conversation, and customer ownership.
+3. Validate requested time, `duration_minutes` (default `30`), business IANA `timezone`, and weekday `operating_hours`.
+4. Verify no overlap against active PostgreSQL appointments (`pending`, `confirmed`, `rescheduled` — enforcing one active appointment at a time per business; `cancelled` and `completed` do not block).
+5. `[Phase 10 optional if Google Calendar connected]`: Check external calendar availability and create/update/cancel external event.
+6. Persist local appointment atomically (`status='confirmed'` after customer confirmation; DB exclusion constraint protects concurrency) with `google_event_id` nullable.
+7. Return safe confirmation only after confirmed backend persistence.
 
 
 

@@ -384,13 +384,25 @@ async def test_tool_registry_allowlists_and_unauthorized_channel_blocks():
         "search_knowledge",
         "create_lead",
         "update_lead",
+        "check_appointment_availability",
+        "create_appointment",
+        "reschedule_appointment",
+        "cancel_appointment",
     }
     assert AGENT_TOOL_ALLOWLISTS[AgentType.LEAD] == frozenset(
         {"search_knowledge", "create_lead", "update_lead"}
     )
     assert AGENT_TOOL_ALLOWLISTS[AgentType.CHAT] == frozenset({"search_knowledge"})
     assert AGENT_TOOL_ALLOWLISTS[AgentType.VOICE] == frozenset({"search_knowledge"})
-    assert AGENT_TOOL_ALLOWLISTS[AgentType.BOOKING] == frozenset({"search_knowledge"})
+    assert AGENT_TOOL_ALLOWLISTS[AgentType.BOOKING] == frozenset(
+        {
+            "search_knowledge",
+            "check_appointment_availability",
+            "create_appointment",
+            "reschedule_appointment",
+            "cancel_appointment",
+        }
+    )
 
     mock_db = MagicMock()
     for forbidden_agent in (AgentType.CHAT, AgentType.VOICE, AgentType.BOOKING):

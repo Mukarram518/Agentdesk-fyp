@@ -651,7 +651,10 @@ async def test_alembic_0013_outbox_migration_upgrade_and_downgrade_on_test_db():
     alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
 
     script = ScriptDirectory.from_config(alembic_cfg)
-    assert script.get_current_head() == "0013_lead_notification_outbox"
+    assert script.get_current_head() in (
+        "0013_lead_notification_outbox",
+        "0014_appointments_table",
+    )
     assert any(
         job.coroutine == recover_pending_lead_notifications
         for job in WorkerSettings.cron_jobs
@@ -677,21 +680,22 @@ async def test_alembic_0013_outbox_migration_upgrade_and_downgrade_on_test_db():
             )
             assert rev_row.scalar_one() == "0012_leads_table"
         assert "lead_notification_outbox" not in tables_down
+
+        await asyncio.to_thread(command.upgrade, alembic_cfg, "0013_lead_notification_outbox")
+        async with engine.connect() as conn:
+            tables_up, indexes_up = await conn.run_sync(_inspect_schema)
+            rev_row = await conn.execute(
+                text("SELECT version_num FROM alembic_version LIMIT 1")
+            )
+            assert rev_row.scalar_one() == "0013_lead_notification_outbox"
+
+        assert "lead_notification_outbox" in tables_up
+        assert {
+            "ix_lead_notification_outbox_lead_id",
+            "ix_lead_notification_outbox_business_id",
+            "ix_outbox_status_next_attempt",
+            "ix_outbox_status_locked_at",
+        }.issubset(indexes_up)
     finally:
         await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
         await engine.dispose()
-
-    async with engine.connect() as conn:
-        tables_up, indexes_up = await conn.run_sync(_inspect_schema)
-        rev_row = await conn.execute(
-            text("SELECT version_num FROM alembic_version LIMIT 1")
-        )
-        assert rev_row.scalar_one() == "0013_lead_notification_outbox"
-
-    assert "lead_notification_outbox" in tables_up
-    assert {
-        "ix_lead_notification_outbox_lead_id",
-        "ix_lead_notification_outbox_business_id",
-        "ix_outbox_status_next_attempt",
-        "ix_outbox_status_locked_at",
-    }.issubset(indexes_up)

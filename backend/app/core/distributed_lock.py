@@ -377,6 +377,7 @@ class DistributedLock:
 
     async def _heartbeat_loop(self) -> None:
         """Background loop renewing the lock lease periodically via atomic Lua script."""
+        consecutive_renewal_errors = 0
         while self._is_held and not self._stop_heartbeat.is_set():
             try:
                 await asyncio.sleep(self.heartbeat_interval)
@@ -401,16 +402,20 @@ class DistributedLock:
                         "Heartbeat renewal rejected: lock key expired or owner token mismatched."
                     )
                     break
+                consecutive_renewal_errors = 0
                 logger.debug(
                     f"Renewed distributed lock '{self.key}' for token={self.owner_token} "
                     f"(ttl extended to {self.ttl_seconds}s)"
                 )
             except (aioredis.RedisError, ConnectionError, OSError) as exc:
+                consecutive_renewal_errors += 1
                 logger.warning(
-                    f"Redis error during heartbeat renewal for '{self.key}': {exc}"
+                    f"Redis error during heartbeat renewal for '{self.key}' "
+                    f"(attempt {consecutive_renewal_errors}): {exc}"
                 )
-                self._mark_lease_lost(f"Redis connectivity failed during renewal: {exc}")
-                break
+                if consecutive_renewal_errors >= 2:
+                    self._mark_lease_lost(f"Redis connectivity failed during renewal: {exc}")
+                    break
 
     def _mark_lease_lost(self, reason: str) -> None:
         """Marks the lease as lost and halts further renewals."""

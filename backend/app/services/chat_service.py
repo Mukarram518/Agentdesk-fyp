@@ -133,8 +133,8 @@ class ChatService:
         message_repo: MessageRepository = message_repository,
         orchestrator: Optional[AIOrchestrator] = None,
         agent_config_service: Optional[AgentConfigService] = None,
-        lock_acquire_timeout: float = 10.0,
-        lock_ttl_seconds: int = 30,
+        lock_acquire_timeout: float = 25.0,
+        lock_ttl_seconds: int = 60,
         lock_heartbeat_interval: float = 10.0,
         business_repo: BusinessRepository = business_repository,
     ) -> None:
@@ -276,6 +276,39 @@ class ChatService:
             self._orchestrator = AIOrchestrator()
         return self._orchestrator
 
+    async def _recover_completed_reply_after_lock_timeout(
+        self,
+        *,
+        db: AsyncSession,
+        business_id: uuid.UUID,
+        request_id: uuid.UUID,
+    ) -> Optional[ChatMessageResponse]:
+        """Checks whether the concurrent lock holder already committed a reply before timeout."""
+        if db.in_transaction():
+            await db.rollback()
+        existing_user_msg = await self.message_repo.get_by_business_request_id(
+            db=db,
+            business_id=business_id,
+            request_id=request_id,
+        )
+        if existing_user_msg is None:
+            return None
+        existing_reply = await self.message_repo.get_reply_by_user_message_id(
+            db=db,
+            user_message_id=existing_user_msg.id,
+        )
+        if existing_reply is None:
+            return None
+        return ChatMessageResponse(
+            conversation_id=existing_user_msg.conversation_id,
+            message=ChatMessageItem(
+                id=existing_reply.id,
+                role="assistant",
+                content=existing_reply.content,
+                created_at=existing_reply.created_at,
+            ),
+        )
+
     async def handle_chat_turn(
         self,
         db: AsyncSession,
@@ -315,6 +348,10 @@ class ChatService:
             logger.warning(f"Rejected chat turn on disabled channel for business={business_id}")
             raise ChatDisabledError("Chat is currently disabled for this business.")
 
+        # Close read-only config lookup transaction before waiting on Redis distributed lock
+        if db.in_transaction():
+            await db.commit()
+
         request_id = request.request_id
 
         # 1. Distributed Lock Acquisition
@@ -332,6 +369,16 @@ class ChatService:
             logger.error(f"Redis connection failure acquiring lock for {request_id}: {exc}")
             raise ServiceUnavailableError("Redis", "Chat coordination service temporarily unavailable.") from exc
         except LockAcquisitionError as exc:
+            recovered = await self._recover_completed_reply_after_lock_timeout(
+                db=db,
+                business_id=business_id,
+                request_id=request_id,
+            )
+            if recovered is not None:
+                logger.info(
+                    f"Recovered completed reply after lock wait timeout for business={business_id} request_id={request_id}"
+                )
+                return recovered
             logger.warning(f"Lock acquisition timed out for chat request_id={request_id}: {exc}")
             raise ChatLockTimeoutError("Chat coordination timeout. Please retry shortly.") from exc
 

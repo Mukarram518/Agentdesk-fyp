@@ -907,8 +907,8 @@ def test_agent_permissions_match_tool_registry_allowlists():
 
 
 def test_lead_tools_only_allowed_for_lead_agent():
-    """Verifies CHAT/BOOKING/VOICE remain search_knowledge-only while LEAD exposes lead tools."""
-    for agent_type in [AgentType.CHAT, AgentType.BOOKING, AgentType.VOICE]:
+    """Verifies CHAT/VOICE stay search_knowledge-only while LEAD/BOOKING expose their specialized tools."""
+    for agent_type in [AgentType.CHAT, AgentType.VOICE]:
         assert AGENT_TOOL_ALLOWLISTS[agent_type] == frozenset({"search_knowledge"}), (
             f"AGENT_TOOL_ALLOWLISTS for {agent_type} contains unexpected tools"
         )
@@ -916,10 +916,27 @@ def test_lead_tools_only_allowed_for_lead_agent():
     assert AGENT_TOOL_ALLOWLISTS[AgentType.LEAD] == frozenset(
         {"search_knowledge", "create_lead", "update_lead"}
     )
+    assert AGENT_TOOL_ALLOWLISTS[AgentType.BOOKING] == frozenset(
+        {
+            "search_knowledge",
+            "check_appointment_availability",
+            "create_appointment",
+            "reschedule_appointment",
+            "cancel_appointment",
+        }
+    )
 
     tool_registry = create_tool_registry()
     registered_names = {tool.name for tool in tool_registry.list_tools()}
-    assert registered_names == {"search_knowledge", "create_lead", "update_lead"}
+    assert registered_names == {
+        "search_knowledge",
+        "create_lead",
+        "update_lead",
+        "check_appointment_availability",
+        "create_appointment",
+        "reschedule_appointment",
+        "cancel_appointment",
+    }
 
 
 # =====================================================================

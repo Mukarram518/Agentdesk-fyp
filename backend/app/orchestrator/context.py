@@ -12,6 +12,7 @@ from app.orchestrator.language import detect_language
 from app.orchestrator.prompts import (
     build_llm_messages,
     build_system_prompt,
+    format_booking_context,
     format_existing_lead_context,
     format_retrieved_knowledge,
 )
@@ -23,6 +24,10 @@ from app.orchestrator.schemas import (
     LanguageCode,
 )
 from app.providers.llm.schemas import ChatMessage
+from app.repositories.appointment_repository import (
+    AppointmentRepository,
+    appointment_repository as default_appointment_repo,
+)
 from app.repositories.business_repository import (
     BusinessRepository,
     business_repository as default_business_repo,
@@ -88,6 +93,7 @@ class ContextBuilder:
         agent_config_service: Optional[AgentConfigService] = None,
         agent_registry: Optional[AgentRegistry] = None,
         lead_repo: Optional[LeadRepository] = None,
+        appointment_repo: Optional[AppointmentRepository] = None,
         max_history_turns: int = DEFAULT_MAX_HISTORY_TURNS,
         knowledge_top_k: int = DEFAULT_KNOWLEDGE_TOP_K,
         knowledge_score_threshold: float = DEFAULT_KNOWLEDGE_SCORE_THRESHOLD,
@@ -98,6 +104,8 @@ class ContextBuilder:
         self.agent_registry = agent_registry if agent_registry is not None else default_agent_registry
         self.lead_repo = lead_repo or default_lead_repo
         self._has_custom_lead_repo = lead_repo is not None
+        self.appointment_repo = appointment_repo or default_appointment_repo
+        self._has_custom_appointment_repo = appointment_repo is not None
         self.max_history_turns = max_history_turns
         self.knowledge_top_k = knowledge_top_k
         self.knowledge_score_threshold = knowledge_score_threshold
@@ -131,18 +139,21 @@ class ContextBuilder:
         # 2. Resolve Business Profile
         business_name = "AgentDesk Business"
         business_slug: Optional[str] = None
+        resolved_business: Optional[Business] = None
 
         if business is not None:
             if business.id != business_id:
                 raise ValueError(
                     f"Supplied business id '{business.id}' does not match turn_input.business_id '{business_id}'."
                 )
+            resolved_business = business
             business_name = business.name
             business_slug = business.slug
         else:
             try:
                 fetched_business = await self.business_repo.get_by_id(db, business_id)
                 if fetched_business is not None:
+                    resolved_business = fetched_business
                     business_name = fetched_business.name
                     business_slug = fetched_business.slug
                 else:
@@ -246,6 +257,26 @@ class ContextBuilder:
             except Exception:
                 existing_lead_str = None
 
+        existing_booking_str: Optional[str] = None
+        if specialized_agent is not None and specialized_agent.agent_type == AgentType.BOOKING:
+            conversation_appointments = []
+            if (
+                turn_input.conversation_id is not None
+                and (not hasattr(db, "_mock_name") or self._has_custom_appointment_repo)
+            ):
+                try:
+                    conversation_appointments = await self.appointment_repo.list_by_conversation(
+                        db,
+                        business_id=business_id,
+                        conversation_id=turn_input.conversation_id,
+                    )
+                except Exception:
+                    conversation_appointments = []
+            existing_booking_str = format_booking_context(
+                business=resolved_business,
+                existing_appointments=conversation_appointments,
+            )
+
         knowledge_str = format_retrieved_knowledge(retrieved_items)
         system_prompt = build_system_prompt(
             business_name=business_name,
@@ -256,6 +287,7 @@ class ContextBuilder:
             retrieved_knowledge_str=knowledge_str,
             agent_instructions=agent_instructions,
             existing_lead_str=existing_lead_str,
+            booking_context_str=existing_booking_str,
         )
 
         messages = build_llm_messages(

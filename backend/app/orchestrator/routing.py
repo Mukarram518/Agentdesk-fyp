@@ -1,7 +1,7 @@
 """Deterministic keyword and rule-based intent routing for the AI Orchestrator."""
 
 import re
-from typing import Optional
+from typing import Optional, Sequence
 
 from app.agents.base import BaseAgent
 from app.agents.registry import AgentRegistry, default_agent_registry
@@ -11,6 +11,7 @@ from app.orchestrator.schemas import (
     ChannelType,
     IntentType,
 )
+from app.providers.llm.schemas import ChatMessage, MessageRole
 
 
 # 0. Knowledge Search Directive Patterns
@@ -68,8 +69,8 @@ APPOINTMENT_REGEX = re.compile(
     r"reserve\s+(?:an?\s+)?(?:slot|appointment|table|seat)|"
     # Roman Urdu
     r"mulaqat|mulaqaat|rabta karna|waqt chahiye|time chahiye|"
-    # Common collocations like 'book karwana', 'mil sakti hai'
-    r"book\s+(?:karwa|karna|karein|karen|karwana)|"
+    # Common collocations like 'book karwana', 'book kar dein', 'mil sakti hai'
+    r"book\s+(?:karwa|karna|karein|karen|karwana|kar\s*(?:dein|den|do))|"
     r"mil\s+(?:sakti|sakta|sakte)\s+hai|"
     r"available\s+hai"
     r")\b|"
@@ -144,6 +145,104 @@ def detect_intent(message: str) -> IntentType:
         return IntentType.GENERAL
 
     # Priority 6: Fallback to Unknown Intent
+    return IntentType.UNKNOWN
+
+
+_PENDING_BOOKING_ASSISTANT_CUE_REGEX = re.compile(
+    r"(?:"
+    r"appointment|booking|slot|slots|availab|reschedule|cancel|"
+    r"preferred\s+(?:date|time|slot)|which\s+(?:day|time|slot)|would\s+you\s+like\s+to\s+(?:book|confirm|reschedule|cancel)|"
+    r"confirm\s+(?:the|your|this)|share\s+(?:your\s+)?(?:name|phone|email)|"
+    r"اپائنٹمنٹ|بکنگ|سلاٹ|دستیاب|تصدیق|منسوخ"
+    r")",
+    re.IGNORECASE,
+)
+
+_FINALIZED_BOOKING_ASSISTANT_REGEX = re.compile(
+    r"(?:"
+    r"\b(?:your\s+)?(?:appointment|booking)\s+(?:has\s+been|is\s+(?:now\s+)?)"
+    r"(?:confirmed|booked|scheduled|rescheduled|cancelled)\b|"
+    r"\baap\s+ki\s+appointment\b.*?\b(?:confirm|book|reschedule|cancel)\s+ho\s+gayi\b|"
+    r"(?:اپائنٹمنٹ|بکنگ).*?(?:کنفرم|بک|تصدیق|ری\s*شیڈول|منسوخ)\s*(?:ہو\s*(?:گئی|گیا)|کر\s*دی\s*گئی)"
+    r")",
+    re.IGNORECASE,
+)
+
+_BOOKING_FOLLOWUP_REPLY_REGEX = re.compile(
+    r"(?:"
+    r"\b(?:yes|yeah|yep|yup|ok|okay|sure|confirm(?:ed)?(?:\s+it)?|go\s+ahead|proceed|book\s+it|schedule\s+it|reschedule\s+it|cancel\s+it|"
+    r"that\s+works|sounds\s+good|ji|jee|haan|hanji|theek\s+hai|thik\s+hai|bilkul|manzoor|pakka|"
+    r"kar\s*(?:dein|den|do)|"
+    r"today|tomorrow|tonight|morning|afternoon|evening|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|"
+    r"\b(?:[01]?\d(?::[0-5]\d)?\s*(?:am|pm)|(?:[01]?\d|2[0-3]):[0-5]\d)\b|"
+    r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|"
+    r"\+?(?:\d[\s().-]*){10,15}|"
+    r"[\u0600-\u06FF]*(?:جی|ہاں|ٹھیک|تصدیق|بک|منسوخ|کینسل|کل|آج|بجے)[\u0600-\u06FF]*"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def _has_pending_booking_interaction(history: Sequence[ChatMessage]) -> bool:
+    """Returns True only when recent turns show an unfinished booking/reschedule/cancel exchange."""
+    if not history:
+        return False
+
+    recent = list(history[-4:])
+    last_assistant_idx: Optional[int] = None
+    for idx in range(len(recent) - 1, -1, -1):
+        if recent[idx].role == MessageRole.ASSISTANT and (recent[idx].content or "").strip():
+            last_assistant_idx = idx
+            break
+
+    if last_assistant_idx is None:
+        # Single unanswered user turn with appointment intent immediately prior
+        return any(
+            msg.role == MessageRole.USER and detect_intent(msg.content or "") == IntentType.APPOINTMENT
+            for msg in recent[-2:]
+        )
+
+    last_assistant_text = (recent[last_assistant_idx].content or "").strip()
+    if _FINALIZED_BOOKING_ASSISTANT_REGEX.search(last_assistant_text) and "?" not in last_assistant_text:
+        return False
+
+    if _PENDING_BOOKING_ASSISTANT_CUE_REGEX.search(last_assistant_text):
+        return True
+
+    # Assistant asked a direct clarifying follow-up right after a customer appointment turn
+    if "?" in last_assistant_text and last_assistant_idx > 0:
+        prev_msg = recent[last_assistant_idx - 1]
+        if prev_msg.role == MessageRole.USER and detect_intent(prev_msg.content or "") == IntentType.APPOINTMENT:
+            return True
+
+    return False
+
+
+def _is_booking_followup_reply(message: str) -> bool:
+    """Detects concise slot, confirmation, cancellation, or contact-sharing replies."""
+    cleaned = message.strip()
+    if not cleaned or len(cleaned) > 200:
+        return False
+    return bool(_BOOKING_FOLLOWUP_REPLY_REGEX.search(cleaned))
+
+
+def detect_intent_with_context(
+    message: str,
+    history: Optional[Sequence[ChatMessage]] = None,
+) -> IntentType:
+    """Extends detect_intent conservatively for active pending booking follow-ups.
+
+    Explicit knowledge directives, lead, appointment, FAQ, and general pleasantries
+    keep their primary classification; short UNKNOWN continuations stay with BookingAgent
+    only when recent history demonstrates a genuinely pending booking interaction.
+    """
+    base_intent = detect_intent(message)
+    if base_intent != IntentType.UNKNOWN or not history:
+        return base_intent
+
+    if _has_pending_booking_interaction(history) and _is_booking_followup_reply(message):
+        return IntentType.APPOINTMENT
+
     return IntentType.UNKNOWN
 
 

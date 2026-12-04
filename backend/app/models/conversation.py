@@ -24,6 +24,7 @@ if TYPE_CHECKING:
     from app.models.business import Business
     from app.models.message import Message
     from app.models.lead import Lead
+    from app.models.appointment import Appointment
 
 
 class ConversationChannel(str, enum.Enum):
@@ -136,6 +137,13 @@ class Conversation(Base):
         foreign_keys="[Lead.conversation_id, Lead.business_id]",
         passive_deletes=True,
         overlaps="business,leads",
+    )
+    appointments: Mapped[List["Appointment"]] = relationship(
+        "Appointment",
+        back_populates="conversation",
+        foreign_keys="[Appointment.conversation_id, Appointment.business_id]",
+        passive_deletes=True,
+        overlaps="business,appointments",
     )
 
     __table_args__ = (

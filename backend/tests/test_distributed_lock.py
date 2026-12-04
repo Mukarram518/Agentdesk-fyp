@@ -378,3 +378,29 @@ async def test_heartbeat_redis_disconnect_marks_lease_lost():
             assert "Redis connectivity failed during renewal" in (lock.lease_lost_reason or "")
     finally:
         await lock.release()
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_recovers_from_single_transient_redis_error():
+    """A single transient Redis renewal failure must not drop the lease if subsequent renewals succeed."""
+    key = f"lock:test:{uuid.uuid4()}"
+    lock = DistributedLock(key=key, ttl_seconds=5, heartbeat_interval=0.05)
+
+    await lock.acquire()
+    original_eval = lock.redis.eval
+    attempts = 0
+
+    async def flaky_eval(*args, **kwargs):
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise aioredis.ConnectionError("Transient hiccup")
+        return await original_eval(*args, **kwargs)
+
+    try:
+        with patch.object(lock.redis, "eval", side_effect=flaky_eval):
+            await asyncio.sleep(0.16)
+            assert lock.lease_lost is False
+            assert lock.is_held is True
+    finally:
+        await lock.release()

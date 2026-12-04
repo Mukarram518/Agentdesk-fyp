@@ -924,7 +924,7 @@ backend/
 
 │   │   ├── leads/
 
-│   │   ├── bookings/
+│   │   ├── appointments/
 
 │   │   ├── knowledge/
 
@@ -1738,7 +1738,7 @@ tools/
 
 ├── lead\_tools.py
 
-├── booking\_tools.py
+├── appointment\_tools.py
 
 ├── business\_tools.py
 
@@ -1762,7 +1762,7 @@ search\_knowledge
 
 create\_lead
 
-check\_calendar\_availability
+check\_appointment\_availability
 
 create\_appointment
 

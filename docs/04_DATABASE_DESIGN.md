@@ -566,37 +566,28 @@ Fields:
 
 
 
-| Field                | Type        | Required | Description                   |
+| Field                             | Type        | Required | Description                                                                                 |
+| --------------------------------- | ----------- | -------: | ------------------------------------------------------------------------------------------- |
+| id                                | UUID        |      Yes | Primary key                                                                                 |
+| owner\_id                         | UUID        |      Yes | Owner foreign key                                                                           |
+| name                              | VARCHAR     |      Yes | Business name                                                                               |
+| vertical                          | VARCHAR     |      Yes | Business category                                                                           |
+| timezone                          | VARCHAR     |      Yes | Editable IANA timezone identifier (default `Asia/Karachi`)                                  |
+| operating\_hours                  | JSONB       |      Yes | Structured weekday business operating hours (JSONB weekday map with open/close/closed state) |
+| default\_appointment\_duration\_minutes | INTEGER |      Yes | Default appointment slot duration in minutes (`30` default, configurable `> 0`)             |
+| whatsapp\_number                  | VARCHAR     |       No | WhatsApp number                                                                             |
+| contacts                          | JSONB       |       No | Business contact information                                                                |
+| notification\_email               | VARCHAR     |       No | Separately configurable email recipient for owner alerts (independent of login & Google Cal) |
+| google\_calendar\_id              | VARCHAR     |       No | Connected Google Calendar ID (Phase 10 optional integration)                                |
+| google\_calendar\_account\_email  | VARCHAR     |       No | Connected Google account email for Calendar OAuth (may differ from AgentDesk login email)   |
+| google\_refresh\_token            | TEXT        |       No | Encrypted Google Calendar OAuth refresh token (Phase 10; separate from Google Sign-In)      |
+| allowed\_origins                  | JSONB       |      Yes | Normalized widget origin allowlist (`[]` denies all by default)                             |
+| public\_widget\_id                | UUID        |      Yes | Unique, non-secret public widget identifier                                                 |
+| widget\_token\_version            | INTEGER     |      Yes | Positive integer token version (`>= 1`) incremented on rotation                             |
+| created\_at                       | TIMESTAMPTZ |      Yes | Creation time                                                                               |
+| updated\_at                       | TIMESTAMPTZ |      Yes | Last update                                                                                 |
 
-| -------------------- | ----------- | -------: | ----------------------------- |
-
-| id                   | UUID        |      Yes | Primary key                   |
-
-| owner\_id             | UUID        |      Yes | Owner foreign key             |
-
-| name                 | VARCHAR     |      Yes | Business name                 |
-
-| vertical             | VARCHAR     |      Yes | Business category             |
-
-| hours                | JSONB       |      Yes | Business operating hours      |
-
-| whatsapp\_number      | VARCHAR     |       No | WhatsApp number               |
-
-| contacts             | JSONB       |       No | Business contact information  |
-
-| google\_calendar\_id   | VARCHAR     |       No | Connected calendar            |
-
-| google\_refresh\_token | TEXT        |       No | Encrypted OAuth refresh token |
-
-| allowed\_origins      | JSONB       |      Yes | Normalized widget origin allowlist (`[]` denies all by default) |
-
-| public\_widget\_id     | UUID        |      Yes | Unique, non-secret public widget identifier |
-
-| widget\_token\_version | INTEGER     |      Yes | Positive integer token version (`>= 1`) incremented on rotation |
-
-| created\_at           | TIMESTAMPTZ |      Yes | Creation time                 |
-
-| updated\_at           | TIMESTAMPTZ |      Yes | Last update                   |
+*(Note: Phase 9 local appointment booking requires only `timezone`, `operating_hours`, and `default_appointment_duration_minutes`; Google Calendar fields remain unused/null until Phase 10, and `notification_email` is completely independent of both Google Sign-In `owners.google_sub` / `owners.email` and Google Calendar OAuth.)*
 
 
 
@@ -1530,31 +1521,24 @@ Fields:
 
 
 
-| Field           | Type        | Required | Description         |
+| Field            | Type        | Required | Description                                                                         |
+| ---------------- | ----------- | -------: | ----------------------------------------------------------------------------------- |
+| id               | UUID        |      Yes | Primary key (`UniqueConstraint('id', 'business_id')` for composite integrity)       |
+| business\_id     | UUID        |      Yes | Tenant (`businesses.id`, `ON DELETE CASCADE`)                                       |
+| conversation\_id | UUID        |       No | Source conversation (`(conversation_id, business_id) -> conversations`, `SET NULL`) |
+| customer\_name   | VARCHAR     |      Yes | Customer full name (required)                                                       |
+| customer\_phone  | VARCHAR     |       No | Customer phone number (at least one of `customer_phone` or `customer_email` required) |
+| customer\_email  | VARCHAR     |       No | Customer email address (at least one of `customer_phone` or `customer_email` required) |
+| scheduled\_at    | TIMESTAMPTZ |      Yes | Timezone-aware UTC appointment start timestamp                                      |
+| duration\_minutes | INTEGER    |      Yes | Stored duration in minutes (default `30` from business configuration, `> 0`)        |
+| service          | VARCHAR     |       No | Requested service                                                                   |
+| google\_event\_id | VARCHAR    |       No | External Google Calendar event ID (nullable; null/unused in Phase 9, populated in Phase 10 when connected) |
+| status           | VARCHAR     |      Yes | Lowercase appointment status (`pending`, `confirmed`, `rescheduled`, `cancelled`, `completed`) |
+| created\_at      | TIMESTAMPTZ |      Yes | Creation time                                                                       |
+| updated\_at      | TIMESTAMPTZ |      Yes | Last update                                                                         |
 
-| --------------- | ----------- | -------: | ------------------- |
-
-| id              | UUID        |      Yes | Primary key         |
-
-| business\_id     | UUID        |      Yes | Tenant              |
-
-| conversation\_id | UUID        |       No | Source conversation |
-
-| customer\_name   | VARCHAR     |      Yes | Customer            |
-
-| customer\_phone  | VARCHAR     |       No | Customer phone      |
-
-| scheduled\_at    | TIMESTAMPTZ |      Yes | Appointment time    |
-
-| service         | VARCHAR     |       No | Requested service   |
-
-| google\_event\_id | VARCHAR     |       No | External event      |
-
-| status          | VARCHAR     |      Yes | Appointment status  |
-
-| created\_at      | TIMESTAMPTZ |      Yes | Creation time       |
-
-| updated\_at      | TIMESTAMPTZ |      Yes | Last update         |
+* Contact invariant: At least one of `customer_phone` or `customer_email` must be non-null and validated using the shared backend contact validator.
+* Composite foreign key `(conversation_id, business_id) -> conversations(id, business_id)` prevents cross-tenant conversation association.
 
 
 
@@ -1566,27 +1550,36 @@ Fields:
 
 
 
-Initial statuses may include:
+Approved lowercase statuses (consistent across PostgreSQL CHECK constraints, backend Pydantic schemas, API payloads, and frontend UI):
 
 
 
 ```text
 
-PENDING
+pending
 
-CONFIRMED
+confirmed
 
-RESCHEDULED
+rescheduled
 
-CANCELLED
+cancelled
 
-COMPLETED
+completed
 
 ```
 
 
 
-The exact state transitions must be centralized.
+* Initial status: **`confirmed`** after explicit customer confirmation (owner/admin APIs may also persist `pending` when explicitly requested before confirmation).
+* Availability-blocking statuses: **`pending`**, **`confirmed`**, and **`rescheduled`**.
+* Non-blocking statuses: **`cancelled`** and **`completed`** do **not** block availability or overlap checks.
+* Centralized state transitions:
+  * `pending` -> `confirmed`, `cancelled`
+  * `confirmed` -> `rescheduled`, `cancelled`, `completed`
+  * `rescheduled` -> `cancelled`, `completed`
+  * `cancelled` -> terminal (no outbound transitions)
+  * `completed` -> terminal (no outbound transitions)
+* Rescheduling rule: Only `confirmed` appointments may be rescheduled (`confirmed` -> `rescheduled`). Editing time or duration on `pending`, already-`rescheduled`, `cancelled`, or `completed` appointments is rejected.
 
 
 
@@ -1598,7 +1591,7 @@ The exact state transitions must be centralized.
 
 
 
-When an appointment is synchronized with Google Calendar:
+When Google Calendar integration is enabled and connected for a business in **Phase 10**:
 
 
 
@@ -1610,7 +1603,7 @@ google\_event\_id
 
 
 
-stores the external event identifier.
+stores the optional external event identifier (`NULL` in Phase 9 local-only operation and whenever a business has not connected Google Calendar).
 
 
 
@@ -1628,7 +1621,7 @@ This allows:
 
 
 
-The local appointment ID remains the application's primary identifier.
+The local `appointments.id` remains the application's primary identifier, and local appointments never require a Google account.
 
 
 
@@ -2570,31 +2563,35 @@ Do not rely solely on frontend checks.
 
 
 
-The system must avoid creating duplicate appointments for the same business/time slot when the business rules prohibit overlap.
+The system enforces **one active appointment per business at a time** and must prevent overlapping or double bookings at the database level.
+
+* Overlap definition: Active appointments (`status IN ('pending', 'confirmed', 'rescheduled')`) block their PostgreSQL range `[scheduled_at, scheduled_at + make_interval(mins => duration_minutes))`.
+* Non-blocking statuses: `cancelled` and `completed` do **not** block availability or overlap checks.
+* Enforcement: Use PostgreSQL `btree_gist` exclusion constraint (`EXCLUDE USING gist (business_id WITH =, tstzrange(scheduled_at, scheduled_at + make_interval(mins => duration_minutes), '[)') WITH &&) WHERE (status IN ('pending', 'confirmed', 'rescheduled'))`) together with transactional locking during create and reschedule operations.
 
 
 
-Correct flow:
+Phase 9 local-first flow (no Google Calendar dependency):
 
 
 
 ```text
 
-Check availability
+Validate business timezone & operating hours
 
-&#x20;↓
+ ↓
 
-Validate requested slot
+Re-check active slot overlap in PostgreSQL transaction
 
-&#x20;↓
+ ↓
 
-Create/update external calendar event
-
-&#x20;↓
-
-Persist local appointment
+Persist local appointment (DB exclusion constraint enforced)
 
 ```
+
+
+
+When Phase 10 Google Calendar integration is optionally connected, external calendar sync runs alongside this local database guarantee.
 
 
 

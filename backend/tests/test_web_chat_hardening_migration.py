@@ -44,6 +44,7 @@ def test_migration_chain_and_head_revision():
         "0011_public_widget_identity",
         "0012_leads_table",
         "0013_lead_notification_outbox",
+        "0014_appointments_table",
     )
 
     # Verify revision details and parent lineage

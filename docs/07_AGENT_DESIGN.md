@@ -1196,29 +1196,29 @@ cancel appointment
 
 
 
-Initial booking tools:
+Phase 9 local booking tools (exposed exclusively to `BookingAgent` when `chat_enabled=True`; no separate `booking_enabled` toggle):
 
 
 
 ```text
 
-check\_calendar\_availability
+check_appointment_availability
 
-create\_calendar\_event
+create_appointment
 
-reschedule\_calendar\_event
+reschedule_appointment
 
-cancel\_calendar\_event
+cancel_appointment
 
 ```
 
 
 
-These are backend tools.
+These are controlled backend tools operating directly against PostgreSQL `AppointmentService` (no Google Calendar dependency in Phase 9; optional Google Calendar sync attaches cleanly in Phase 10 behind `AppointmentService` / `CalendarProvider`).
 
 
 
-The AI cannot call Google Calendar directly.
+The AI cannot access the database or Google Calendar directly, and cannot call `reschedule_appointment` or `cancel_appointment` without server-side verification of business, conversation, and customer ownership.
 
 
 
@@ -1234,43 +1234,55 @@ The AI cannot call Google Calendar directly.
 
 Customer Request
 
-&#x20;      ↓
+       ↓
 
-Appointment Intent
+Appointment Intent (`chat_enabled=True`)
 
-&#x20;      ↓
+       ↓
 
-Booking Capability
+BookingAgent
 
-&#x20;      ↓
+       ↓
 
-Check Availability
+check_appointment_availability
 
-&#x20;      ↓
+       ↓
 
-Available?
+Available within business timezone & operating hours?
 
-&#x20;   ┌──┴──┐
+    ┌──┴──┐
 
-&#x20;  Yes    No
+   Yes    No
 
-&#x20;   │      │
+    │      │
 
-&#x20;   ▼      ▼
+    ▼      ▼
 
-Create    Suggest
+Present   Suggest
 
-Event     alternatives
+slot      alternatives
 
-&#x20;   │
+    │
 
-&#x20;   ▼
+    ▼
 
-Persist Appointment
+Customer confirms + provides name & phone/email
 
-&#x20;   │
+    │
 
-&#x20;   ▼
+    ▼
+
+create_appointment (status='confirmed', local PostgreSQL lock + DB exclusion guard)
+
+    │
+
+    ▼
+
+[Phase 10 optional if connected: sync Google Calendar event -> google_event_id]
+
+    │
+
+    ▼
 
 Confirm to Customer
 
@@ -1286,7 +1298,7 @@ Confirm to Customer
 
 
 
-The agent must never claim an appointment is booked before successful backend confirmation.
+The agent must never claim an appointment is booked, confirmed, rescheduled, or cancelled before successful backend tool confirmation in the active turn (backed by both system instructions and a runtime orchestrator safeguard).
 
 
 
@@ -1302,7 +1314,7 @@ Incorrect:
 
 
 
-before Google Calendar succeeds.
+before `create_appointment` returns confirmed success.
 
 
 
@@ -1312,19 +1324,19 @@ Correct:
 
 ```text
 
-Check availability
+check_appointment_availability
 
-&#x20;      ↓
+       ↓
 
-Create event
+Customer explicitly confirms slot + name + phone/email
 
-&#x20;      ↓
+       ↓
 
-Confirm success
+create_appointment returns success (status='confirmed')
 
-&#x20;      ↓
+       ↓
 
-"Your appointment is booked."
+"Your appointment is confirmed."
 
 ```
 
@@ -1338,19 +1350,19 @@ Confirm success
 
 
 
-If Google Calendar fails:
+If slot validation, overlap prevention, or optional Phase 10 Google Calendar sync fails:
 
 
 
 ```text
 
-Calendar Failure
+Booking / Validation Failure
 
-&#x20;      ↓
+       ↓
 
 No appointment confirmation
 
-&#x20;      ↓
+       ↓
 
 Safe response
 
@@ -1364,7 +1376,7 @@ Example:
 
 ```text
 
-"I couldn't complete the booking right now. Please try again shortly."
+"I couldn't complete the booking right now. Please try another time or try again shortly."
 
 ```
 
@@ -1384,19 +1396,23 @@ Relevant appointment information includes:
 
 ```text
 
-customer\_name
+customer_name
 
-customer\_phone
+customer_phone
 
-scheduled\_at
+customer_email
+
+scheduled_at
+
+duration_minutes
 
 service
 
-conversation\_id
+conversation_id
 
-google\_event\_id
+google_event_id (nullable; null in Phase 9)
 
-status
+status (`pending`, `confirmed`, `rescheduled`, `cancelled`, `completed`)
 
 ```
 
@@ -1954,23 +1970,12 @@ Example matrix:
 
 
 
-| Capability         | Chat | Lead |                  Voice |
-
-| ------------------ | ---: | ---: | ---------------------: |
-
-| Search Knowledge   |  Yes |  Yes |                    Yes |
-
-| Business Info      |  Yes |  Yes |                    Yes |
-
-| Create / Update Lead |   No |  Yes |    Via Lead capability |
-
-| Check Calendar     |   No |   No | Via Booking capability |
-
-| Create Appointment |   No |   No | Via Booking capability |
-
-| Reschedule         |   No |   No | Via Booking capability |
-
-| Cancel             |   No |   No | Via Booking capability |
+| Capability               | Chat | Lead | Booking |                  Voice |
+| ------------------------ | ---: | ---: | ------: | ---------------------: |
+| Search Knowledge         |  Yes |  Yes |     Yes |                    Yes |
+| Business Info            |  Yes |  Yes |     Yes |                    Yes |
+| Create / Update Lead     |   No |  Yes |      No |    Via Lead capability |
+| Check / Book Appointment |   No |   No |     Yes | Via Booking capability |
 
 
 

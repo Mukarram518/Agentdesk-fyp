@@ -15,7 +15,12 @@ from app.core.logging import logger
 from app.models.business import Business
 from app.orchestrator.context import ContextBuilder, OrchestratorContext
 from app.orchestrator.language import detect_language
-from app.orchestrator.routing import detect_intent, resolve_agent, select_agent
+from app.orchestrator.routing import (
+    detect_intent,
+    detect_intent_with_context,
+    resolve_agent,
+    select_agent,
+)
 from app.orchestrator.schemas import (
     AgentConfig,
     AgentTurnInput,
@@ -40,6 +45,11 @@ from app.providers.llm import (
 from app.services.agent_config_service import (
     AgentConfigService,
     agent_config_service as default_agent_config_service,
+)
+from app.services.booking_confirmation import (
+    BookingProposalStore,
+    booking_proposal_store as default_booking_proposal_store,
+    format_proposal_prompt_for_language,
 )
 from app.tools import (
     BaseTool,
@@ -73,6 +83,80 @@ FALLBACK_RESPONSES = {
 
 
 LEAD_ACTION_TOOL_NAMES: Set[str] = {"create_lead", "update_lead"}
+BOOKING_ACTION_TOOL_NAMES: Set[str] = {
+    "create_appointment",
+    "reschedule_appointment",
+    "cancel_appointment",
+}
+
+UNCONFIRMED_BOOKING_FAILED_RESPONSES = {
+    LanguageCode.EN: (
+        "I couldn't complete or confirm the appointment change right now, so no booking update has been finalized. "
+        "Please check availability, confirm your preferred slot along with your name and phone or email, or try again shortly."
+    ),
+    LanguageCode.UR: (
+        "میں اس وقت اپائنٹمنٹ کی کارروائی مکمل یا تصدیق نہیں کر سکا، اس لیے کوئی تبدیلی محفوظ نہیں ہوئی۔ "
+        "براہ کرم دستیاب وقت کی جانچ کر کے اپنا نام، فون نمبر یا ای میل اور واضح تصدیق فراہم کریں، یا کچھ دیر بعد دوبارہ کوشش کریں۔"
+    ),
+    LanguageCode.MIXED: (
+        "Main is waqt appointment ki booking ya tabdeeli mukammal nahi kar saka, is liye abhi koi appointment confirm ya update nahi hui. "
+        "Barah-e-karam available slot check kar ke apna naam, phone ya email aur wazeh tasdeeq batayein, ya thori der baad koshish karein."
+    ),
+}
+
+_NEGATED_BOOKING_ACTION_REGEX = re.compile(
+    r"(?:"
+    r"\b(?:cannot|can't|couldn't|could\s+not|unable\s+to|not\s+able\s+to|won't|will\s+not|"
+    r"didn't|did\s+not|haven't|have\s+not|hasn't|has\s+not|don't|do\s+not|never|failed\s+to|"
+    r"not\s+(?:yet\s+)?(?:booked|confirmed|scheduled|rescheduled|cancelled|finalized))\b|"
+    r"\b(?:nahi|nahin)\s+(?:ho\s+(?:saki|saka|gayi)|hui|hua|kar\s+saka)\b|"
+    r"نہیں\s*(?:ہو\s*سکی|ہوا|ہوئی|کر\s*سکا)"
+    r")",
+    re.IGNORECASE,
+)
+
+_BOOKING_ACTION_CLAIM_PATTERNS = (
+    re.compile(
+        r"\b(?:your\s+(?:appointment|booking|consultation|meeting|slot)|it)\s+"
+        r"(?:is\s+(?:now\s+)?|has\s+been\s+)"
+        r"(?:booked|confirmed|scheduled|rescheduled|moved|cancelled|canceled)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:i(?:'ve|'ll|\s+have|\s+just)|we(?:'ve|'ll|\s+have))\s+"
+        r"(?:booked|confirmed|scheduled|rescheduled|cancelled|canceled)\s+"
+        r"(?:your|the)\s+(?:appointment|booking|consultation|meeting|slot)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:appointment|booking)\s+(?:is\s+)?(?:confirmed|booked|scheduled|rescheduled|cancelled|canceled)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\b(?:aap\s*ki|aapki)\s+(?:appointment|booking|mulaqat)\s+"
+        r"(?:confirm|book|reschedule|cancel)\s+(?:ho\s+gayi|kar\s+di\s+gayi|ho\s+chuki)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:اپائنٹمنٹ|بکنگ)\s*(?:کنفرم|بک|ری\s*شیڈول|منسوخ|کینسل)\s*(?:ہو\s*گئی|کر\s*دی\s*گئی)",
+        re.IGNORECASE,
+    ),
+)
+
+
+def _contains_unconfirmed_booking_action_claim(text: str) -> bool:
+    """Returns True if text claims an appointment was created/rescheduled/cancelled."""
+    if not text or not text.strip():
+        return False
+    for sentence in re.split(r"[.!?\n]+|؟", text):
+        cleaned = sentence.strip()
+        if not cleaned:
+            continue
+        if _NEGATED_BOOKING_ACTION_REGEX.search(cleaned):
+            continue
+        if any(pattern.search(cleaned) for pattern in _BOOKING_ACTION_CLAIM_PATTERNS):
+            return True
+    return False
 
 UNCONFIRMED_LEAD_DISABLED_RESPONSES = {
     LanguageCode.EN: (
@@ -178,6 +262,7 @@ class AIOrchestrator:
         agent_config_service: Optional[AgentConfigService] = None,
         agent_registry: Optional[AgentRegistry] = None,
         tool_registry: Optional[ToolRegistry] = None,
+        booking_proposal_store: Optional[BookingProposalStore] = None,
         max_tool_iterations: Optional[int] = None,
         max_total_tool_calls: Optional[int] = None,
     ) -> None:
@@ -199,6 +284,7 @@ class AIOrchestrator:
         self.agent_config_service = agent_config_service or default_agent_config_service
         self.agent_registry = agent_registry if agent_registry is not None else default_agent_registry
         self.tool_registry = tool_registry if tool_registry is not None else create_tool_registry()
+        self.booking_proposal_store = booking_proposal_store or default_booking_proposal_store
 
         def _validate_positive_int(value: Any, name: str) -> int:
             if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
@@ -286,7 +372,10 @@ class AIOrchestrator:
             )
 
         # 5. Intent Detection & Agent Resolution
-        intent: IntentType = detect_intent(turn_input.message)
+        intent: IntentType = detect_intent_with_context(
+            turn_input.message,
+            history=turn_input.history,
+        )
         specialized_agent: BaseAgent = resolve_agent(
             intent=intent,
             channel=turn_input.channel,
@@ -327,6 +416,7 @@ class AIOrchestrator:
         )
 
         # 7. Construct Server-Verified Immutable Execution Context
+        turn_nonce = uuid.uuid4().hex
         tool_context = ToolExecutionContext(
             db=db,
             business_id=business_id,
@@ -335,6 +425,8 @@ class AIOrchestrator:
             user_id=turn_input.user_id,
             conversation_id=turn_input.conversation_id,
             arq_pool=arq_pool,
+            latest_user_message=turn_input.message,
+            turn_nonce=turn_nonce,
         )
 
         # 8. Multi-Turn Tool Execution Loop (Phase 6C)
@@ -351,6 +443,9 @@ class AIOrchestrator:
         tool_limit_reached: bool = False
         confirmed_lead_action: bool = False
         had_failed_lead_tool: bool = False
+        confirmed_booking_action: bool = False
+        had_failed_booking_tool: bool = False
+        latest_staged_proposal: Optional[Dict[str, Any]] = None
         final_response_text: str = ""
         last_response: Optional[LLMResponse] = None
 
@@ -655,11 +750,14 @@ class AIOrchestrator:
                     continue
 
                 is_lead_tool = tool_call.function.name in LEAD_ACTION_TOOL_NAMES
+                is_booking_tool = tool_call.function.name in BOOKING_ACTION_TOOL_NAMES
 
                 if defect == "missing_args":
                     logger.warning(f"Tool call missing arguments rejected: tool='{tool_call.function.name}'")
                     if is_lead_tool:
                         had_failed_lead_tool = True
+                    if is_booking_tool:
+                        had_failed_booking_tool = True
                     conversation_messages.append(
                         ChatMessage.tool_result(
                             tool_call_id=tool_call.id,
@@ -676,6 +774,8 @@ class AIOrchestrator:
                     )
                     if is_lead_tool:
                         had_failed_lead_tool = True
+                    if is_booking_tool:
+                        had_failed_booking_tool = True
                     conversation_messages.append(
                         ChatMessage.tool_result(
                             tool_call_id=tool_call.id,
@@ -689,6 +789,8 @@ class AIOrchestrator:
                 if defect == "malformed_args":
                     if is_lead_tool:
                         had_failed_lead_tool = True
+                    if is_booking_tool:
+                        had_failed_booking_tool = True
                     conversation_messages.append(
                         ChatMessage.tool_result(
                             tool_call_id=tool_call.id,
@@ -712,6 +814,8 @@ class AIOrchestrator:
                     )
                     if is_lead_tool:
                         had_failed_lead_tool = True
+                    if is_booking_tool:
+                        had_failed_booking_tool = True
                     conversation_messages.append(
                         ChatMessage.tool_result(
                             tool_call_id=tool_call.id,
@@ -732,6 +836,26 @@ class AIOrchestrator:
                         confirmed_lead_action = True
                     else:
                         had_failed_lead_tool = True
+
+                # Track verified backend booking mutation signal before formatting response
+                if is_booking_tool:
+                    appointment_id = (
+                        tool_result.data.get("appointment_id")
+                        if isinstance(tool_result.data, dict)
+                        else None
+                    )
+                    if effective_config.chat_enabled and tool_result.success and appointment_id:
+                        confirmed_booking_action = True
+                        latest_staged_proposal = None
+                    else:
+                        tool_meta = tool_result.metadata if isinstance(tool_result.metadata, dict) else {}
+                        if tool_meta.get("proposal_staged") and isinstance(
+                            tool_meta.get("staged_proposal"), dict
+                        ):
+                            latest_staged_proposal = tool_meta["staged_proposal"]
+                        else:
+                            latest_staged_proposal = None
+                            had_failed_booking_tool = True
 
                 # Format tool result string for LLM
                 if tool_result.success:
@@ -771,36 +895,47 @@ class AIOrchestrator:
         # If loop exited without a final text response (due to max_tool_iterations or tool_limit_reached)
         if not final_response_text:
             iteration_limit_reached = (iteration >= self.max_tool_iterations)
-            logger.info(
-                f"Loop concluded without final text (iterations={iteration}, "
-                f"iteration_limit_reached={iteration_limit_reached}, "
-                f"tool_limit_reached={tool_limit_reached}). Executing Option A final text-only generation."
-            )
-            try:
-                final_response: LLMResponse = await provider.generate(
-                    messages=conversation_messages,
-                    tools=None,  # Force text response with tools disabled
-                    temperature=0.3,
+            if latest_staged_proposal is not None and not confirmed_booking_action:
+                # Server-authored proposal prompt replaces any LLM text anyway; avoid extra LLM round-trip.
+                logger.info(
+                    f"Loop concluded with staged booking proposal (iterations={iteration}, "
+                    f"iteration_limit_reached={iteration_limit_reached}); using canonical proposal prompt directly."
                 )
-                last_response = final_response
-                if final_response and getattr(final_response, "usage", None):
-                    has_token_usage = True
-                    total_prompt_tokens += final_response.usage.prompt_tokens
-                    total_completion_tokens += final_response.usage.completion_tokens
+                final_response_text = format_proposal_prompt_for_language(
+                    latest_staged_proposal,
+                    effective_language,
+                )
+            else:
+                logger.info(
+                    f"Loop concluded without final text (iterations={iteration}, "
+                    f"iteration_limit_reached={iteration_limit_reached}, "
+                    f"tool_limit_reached={tool_limit_reached}). Executing Option A final text-only generation."
+                )
+                try:
+                    final_response: LLMResponse = await provider.generate(
+                        messages=conversation_messages,
+                        tools=None,  # Force text response with tools disabled
+                        temperature=0.3,
+                    )
+                    last_response = final_response
+                    if final_response and getattr(final_response, "usage", None):
+                        has_token_usage = True
+                        total_prompt_tokens += final_response.usage.prompt_tokens
+                        total_completion_tokens += final_response.usage.completion_tokens
 
-                # Option A must never execute tools. Extract content only.
-                # Rogue tool calls from Option A cannot enter conversation history or output.tool_calls.
-                final_response_text = (
-                    (final_response.content or "").strip()
-                    if final_response and hasattr(final_response, "content")
-                    else ""
-                )
-            except LLMProviderError as exc:
-                logger.warning(f"Option A final generation provider error: {exc.message}")
-                final_response_text = ""
-            except Exception as exc:
-                logger.error(f"Unexpected error in Option A final generation: {exc}", exc_info=True)
-                final_response_text = ""
+                    # Option A must never execute tools. Extract content only.
+                    # Rogue tool calls from Option A cannot enter conversation history or output.tool_calls.
+                    final_response_text = (
+                        (final_response.content or "").strip()
+                        if final_response and hasattr(final_response, "content")
+                        else ""
+                    )
+                except LLMProviderError as exc:
+                    logger.warning(f"Option A final generation provider error: {exc.message}")
+                    final_response_text = ""
+                except Exception as exc:
+                    logger.error(f"Unexpected error in Option A final generation: {exc}", exc_info=True)
+                    final_response_text = ""
 
         # Safe conversational fallback if text is still empty or whitespace-only
         if not final_response_text:
@@ -832,6 +967,45 @@ class AIOrchestrator:
                 fallback_map[LanguageCode.EN],
             )
             lead_claim_guarded = True
+
+        # Runtime safeguard: block false booking/reschedule/cancellation claims when
+        # no backend booking mutation tool succeeded in this turn.
+        booking_action_confirmed = confirmed_booking_action and not had_failed_booking_tool
+        booking_claim_guarded = False
+        if not booking_action_confirmed and _contains_unconfirmed_booking_action_claim(
+            final_response_text
+        ):
+            logger.warning(
+                "Replacing unconfirmed booking/reschedule/cancel claim in response "
+                "(business_id=%s, agent=%s, chat_enabled=%s, had_failed_booking_tool=%s)",
+                business_id,
+                agent.value,
+                effective_config.chat_enabled,
+                had_failed_booking_tool,
+            )
+            final_response_text = UNCONFIRMED_BOOKING_FAILED_RESPONSES.get(
+                effective_language,
+                UNCONFIRMED_BOOKING_FAILED_RESPONSES[LanguageCode.EN],
+            )
+            booking_claim_guarded = True
+
+        # Ensure staged pending proposals present the server-authored canonical summary,
+        # never an inconsistent LLM-generated summary.
+        booking_proposal_staged = False
+        booking_proposal_id: Optional[str] = None
+        if latest_staged_proposal is not None and not booking_action_confirmed:
+            booking_proposal_staged = True
+            booking_proposal_id = str(latest_staged_proposal.get("proposal_id") or "")
+            final_response_text = format_proposal_prompt_for_language(
+                latest_staged_proposal,
+                effective_language,
+            )
+        elif not booking_action_confirmed and turn_input.conversation_id is not None:
+            await self.booking_proposal_store.invalidate_if_customer_rejects(
+                business_id=business_id,
+                conversation_id=turn_input.conversation_id,
+                customer_message=turn_input.message,
+            )
 
         # 10. Compute Confidence Score
         confidence: Optional[float] = None
@@ -865,6 +1039,10 @@ class AIOrchestrator:
             "total_tool_calls": len(accumulated_tool_calls),
             "lead_action_confirmed": lead_action_confirmed,
             "lead_claim_guarded": lead_claim_guarded,
+            "booking_action_confirmed": booking_action_confirmed,
+            "booking_claim_guarded": booking_claim_guarded,
+            "booking_proposal_staged": booking_proposal_staged,
+            "booking_proposal_id": booking_proposal_id,
         })
 
         return AgentTurnOutput(

@@ -31,7 +31,7 @@ export const navItems = [
   { id: "dashboard", label: "Dashboard", href: "/" as const, icon: DashboardIcon },
   { id: "conversations", label: "Conversations", href: undefined, icon: ConversationsIcon },
   { id: "leads", label: "Leads", href: "/leads" as const, icon: LeadsIcon },
-  { id: "appointments", label: "Appointments", href: undefined, icon: AppointmentsIcon },
+  { id: "appointments", label: "Appointments", href: "/appointments" as const, icon: AppointmentsIcon },
   { id: "knowledge", label: "Knowledge Base", href: "/knowledge" as const, icon: KnowledgeIcon },
   { id: "agents", label: "AI Agents", href: "/agents" as const, icon: AgentsIcon },
   { id: "analytics", label: "Analytics", href: undefined, icon: AnalyticsIcon },
@@ -51,6 +51,7 @@ export function resolveSidebarActiveItem(
 ): string {
   if (pathname) {
     if (pathname === "/leads" || pathname.startsWith("/leads/")) return "leads";
+    if (pathname === "/appointments" || pathname.startsWith("/appointments/")) return "appointments";
     if (pathname === "/knowledge" || pathname.startsWith("/knowledge/")) return "knowledge";
     if (pathname === "/agents" || pathname.startsWith("/agents/")) return "agents";
     if (pathname === "/") return activeItem || "dashboard";

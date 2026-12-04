@@ -18,7 +18,15 @@ logger = logging.getLogger(__name__)
 AGENT_TOOL_ALLOWLISTS: Dict[AgentType, FrozenSet[str]] = {
     AgentType.CHAT: frozenset({"search_knowledge"}),
     AgentType.LEAD: frozenset({"search_knowledge", "create_lead", "update_lead"}),
-    AgentType.BOOKING: frozenset({"search_knowledge"}),
+    AgentType.BOOKING: frozenset(
+        {
+            "search_knowledge",
+            "check_appointment_availability",
+            "create_appointment",
+            "reschedule_appointment",
+            "cancel_appointment",
+        }
+    ),
     AgentType.VOICE: frozenset({"search_knowledge"}),
 }
 
@@ -175,6 +183,12 @@ class ToolRegistry:
 
 def create_tool_registry() -> ToolRegistry:
     """Factory creating and populating a default ToolRegistry instance."""
+    from app.tools.booking_tools import (
+        CancelAppointmentTool,
+        CheckAppointmentAvailabilityTool,
+        CreateAppointmentTool,
+        RescheduleAppointmentTool,
+    )
     from app.tools.knowledge_tools import SearchKnowledgeTool
     from app.tools.lead_tools import CreateLeadTool, UpdateLeadTool
 
@@ -182,6 +196,10 @@ def create_tool_registry() -> ToolRegistry:
     registry.register(SearchKnowledgeTool())
     registry.register(CreateLeadTool())
     registry.register(UpdateLeadTool())
+    registry.register(CheckAppointmentAvailabilityTool())
+    registry.register(CreateAppointmentTool())
+    registry.register(RescheduleAppointmentTool())
+    registry.register(CancelAppointmentTool())
     return registry
 
 

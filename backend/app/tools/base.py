@@ -93,6 +93,8 @@ class ToolExecutionContext:
     user_id: Optional[uuid.UUID] = None
     conversation_id: Optional[uuid.UUID] = None
     arq_pool: Optional[Any] = field(default=None, repr=False, compare=False)
+    latest_user_message: Optional[str] = None
+    turn_nonce: Optional[str] = None
 
 
 @dataclass

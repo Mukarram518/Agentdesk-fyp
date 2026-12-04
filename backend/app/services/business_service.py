@@ -2,14 +2,18 @@
 
 import re
 import uuid
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import logger
 from app.core.widget_auth import validate_allowed_origins
-from app.models.business import Business
+from app.models.business import (
+    Business,
+    validate_business_timezone,
+    validate_operating_hours,
+)
 from app.models.business_member import BusinessMember, MemberRole
 from app.models.user import User
 from app.repositories.business_repository import business_repository, BusinessRepository
@@ -308,6 +312,98 @@ class BusinessService:
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Unable to generate a unique public widget identifier. Please try again.",
         )
+
+    async def get_booking_settings(
+        self,
+        db: AsyncSession,
+        business_id: uuid.UUID,
+    ) -> Business:
+        """Retrieves active business booking configuration (timezone, operating hours, duration)."""
+        if not business_id or not isinstance(business_id, uuid.UUID):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Valid business_id is required.",
+            )
+
+        business = await self.business_repo.get_by_id(
+            db,
+            business_id=business_id,
+            only_active=True,
+        )
+        if business is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Business not found.",
+            )
+        return business
+
+    async def update_booking_settings(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        timezone: Optional[str] = None,
+        operating_hours: Optional[Dict[str, Any]] = None,
+        default_appointment_duration_minutes: Optional[int] = None,
+    ) -> Business:
+        """Validates and updates booking timezone, operating hours, and default duration for a business."""
+        if not business_id or not isinstance(business_id, uuid.UUID):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Valid business_id is required.",
+            )
+
+        if (
+            timezone is None
+            and operating_hours is None
+            and default_appointment_duration_minutes is None
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="At least one booking setting must be provided.",
+            )
+
+        try:
+            clean_timezone = (
+                validate_business_timezone(timezone) if timezone is not None else None
+            )
+            clean_hours = (
+                validate_operating_hours(operating_hours) if operating_hours is not None else None
+            )
+            if default_appointment_duration_minutes is not None:
+                if (
+                    isinstance(default_appointment_duration_minutes, bool)
+                    or not isinstance(default_appointment_duration_minutes, int)
+                    or default_appointment_duration_minutes <= 0
+                ):
+                    raise ValueError(
+                        "default_appointment_duration_minutes must be a positive integer."
+                    )
+            clean_duration = default_appointment_duration_minutes
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=str(exc),
+            ) from exc
+
+        updated = await self.business_repo.update_booking_settings(
+            db,
+            business_id=business_id,
+            timezone=clean_timezone,
+            operating_hours=clean_hours,
+            default_appointment_duration_minutes=clean_duration,
+        )
+        if updated is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Business not found.",
+            )
+
+        logger.info(
+            f"Updated booking settings for business_id={updated.id} "
+            f"timezone={updated.timezone} default_duration={updated.default_appointment_duration_minutes}"
+        )
+        return updated
 
 
 business_service = BusinessService()

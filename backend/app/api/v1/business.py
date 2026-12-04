@@ -15,6 +15,8 @@ from app.models.business import Business
 from app.models.business_member import BusinessMember
 from app.models.user import User
 from app.schemas.business import (
+    BusinessBookingSettingsResponse,
+    BusinessBookingSettingsUpdate,
     BusinessCreate,
     BusinessResponse,
     BusinessWidgetOriginsUpdate,
@@ -175,6 +177,45 @@ async def rotate_current_business_public_widget_id(
     business, _ = business_and_member
     rotated = await business_service.rotate_public_widget_id(db, business_id=business.id)
     return BusinessWidgetRotateResponse.from_orm_business(rotated)
+
+
+@router.get(
+    "/current/booking-settings",
+    response_model=BusinessBookingSettingsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get current business appointment booking configuration",
+)
+async def get_current_business_booking_settings(
+    business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
+    db: AsyncSession = Depends(get_db),
+) -> BusinessBookingSettingsResponse:
+    """Retrieves timezone, structured weekday operating hours, and default appointment duration."""
+    business, _ = business_and_member
+    loaded = await business_service.get_booking_settings(db, business_id=business.id)
+    return BusinessBookingSettingsResponse.from_orm_business(loaded)
+
+
+@router.patch(
+    "/current/booking-settings",
+    response_model=BusinessBookingSettingsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Update current business appointment booking configuration",
+)
+async def update_current_business_booking_settings(
+    payload: BusinessBookingSettingsUpdate,
+    business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
+    db: AsyncSession = Depends(get_db),
+) -> BusinessBookingSettingsResponse:
+    """Updates timezone, operating hours, and/or default duration for the owner's business."""
+    business, _ = business_and_member
+    updated = await business_service.update_booking_settings(
+        db,
+        business_id=business.id,
+        timezone=payload.timezone,
+        operating_hours=payload.operating_hours,
+        default_appointment_duration_minutes=payload.default_appointment_duration_minutes,
+    )
+    return BusinessBookingSettingsResponse.from_orm_business(updated)
 
 
 @router.get(

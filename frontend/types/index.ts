@@ -8,6 +8,7 @@ export * from "./chat";
 export * from "./agents";
 export * from "./knowledge";
 export * from "./leads";
+export * from "./appointments";
 
 export interface SystemHealth {
   status: "healthy" | "unhealthy" | "degraded";

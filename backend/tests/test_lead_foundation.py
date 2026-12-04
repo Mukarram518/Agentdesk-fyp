@@ -596,6 +596,7 @@ async def test_alembic_0012_leads_migration_upgrade_and_downgrade_on_test_db():
     assert script.get_current_head() in (
         "0012_leads_table",
         "0013_lead_notification_outbox",
+        "0014_appointments_table",
     )
     rev = script.get_revision("0012_leads_table")
     assert rev is not None

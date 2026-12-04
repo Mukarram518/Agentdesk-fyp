@@ -328,6 +328,16 @@ def test_all_four_agent_types_allowed_search_knowledge():
         if agent_type == AgentType.LEAD:
             assert set(allowed_by_name.keys()) == {"search_knowledge", "create_lead", "update_lead"}
             assert def_names == {"search_knowledge", "create_lead", "update_lead"}
+        elif agent_type == AgentType.BOOKING:
+            expected_booking_tools = {
+                "search_knowledge",
+                "check_appointment_availability",
+                "create_appointment",
+                "reschedule_appointment",
+                "cancel_appointment",
+            }
+            assert set(allowed_by_name.keys()) == expected_booking_tools
+            assert def_names == expected_booking_tools
         else:
             assert set(allowed_by_name.keys()) == {"search_knowledge"}
             assert def_names == {"search_knowledge"}

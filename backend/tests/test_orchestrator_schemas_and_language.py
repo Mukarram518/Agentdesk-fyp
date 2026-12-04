@@ -410,6 +410,10 @@ def test_detect_language_roman_urdu():
         "Theek hai shukriya",
         "Assalam o alaikum, appointment chahiye",
         "Mera appointment cancel kar dein",
+        "Ji haan",
+        "Pakka",
+        "Haan book kar dein",
+        "Kal ka waqt chahiye",
     ]
     for q in queries:
         assert detect_language(q) == LanguageCode.MIXED, f"Failed for query: {q}"

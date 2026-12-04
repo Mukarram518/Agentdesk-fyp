@@ -31,6 +31,8 @@ ROMAN_URDU_WORDS_REGEX = re.compile(
     r"khulta|khulti|khulte|khulega|khulna|chahta|chahti|chahte|"
     r"milna|milta|milti|milte|milega|milegi|"
     r"baje|kal|aaj|parso|subah|shaam|dopahar|auqat|rabta|pasandeeda|madad|zariye|shamil|khidmaat|"
+    r"ji|jee|haan|hanji|pakka|manzoor|waqt|mulaqat|mulaqaat|tarikh|tareekh|"
+    r"karwaein|karwayein|kijiye|mangal|budh|jumerat|jumma|hafta|itwar|"
     r"assalam|walaikum|salam|aur|bhi"
     r")\b",
     re.IGNORECASE,

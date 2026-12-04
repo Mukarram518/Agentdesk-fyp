@@ -139,6 +139,10 @@ class Settings(BaseSettings):
     # Internal Server-to-Server Widget Config Security (Phase 7B.1.4)
     INTERNAL_WIDGET_CONFIG_SECRET: Union[SecretStr, None] = None
 
+    # Appointment Booking Confirmation Binding Security (Phase 9 Step 3)
+    BOOKING_CONFIRMATION_HMAC_SECRET: Union[SecretStr, None] = None
+    BOOKING_PROPOSAL_TTL_SECONDS: int = Field(default=900, gt=0)
+
     # Rate Limiting
     AUTH_RATE_LIMIT_LOGIN: int = 10  # Max login attempts per minute per IP
     AUTH_RATE_LIMIT_REGISTER: int = 5  # Max registration attempts per minute per IP
