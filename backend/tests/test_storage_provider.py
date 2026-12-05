@@ -420,6 +420,62 @@ async def test_local_storage_concurrent_uploads_no_overwrite_race():
 
 
 @pytest.mark.asyncio
+async def test_local_storage_concurrent_uploads_repeated_nested_race():
+    """Repeatedly races concurrent uploads into brand-new nested directories.
+
+    Regression coverage for Windows Path.resolve() / ntpath.realpath TOCTOU
+    extended-length prefix handling when directories are created concurrently.
+    """
+    with tempfile.TemporaryDirectory() as tmp_dir:
+        provider = LocalStorageProvider(base_dir=tmp_dir)
+        payloads = [
+            b"%PDF-worker-a\n%%EOF",
+            b"%PDF-worker-b\n%%EOF",
+            b"%PDF-worker-c\n%%EOF",
+        ]
+
+        for iteration in range(25):
+            key = f"business/race-{iteration}/knowledge/file1/doc.pdf"
+            results = await asyncio.gather(
+                *(provider.upload(key, payload, overwrite=False) for payload in payloads),
+                return_exceptions=True,
+            )
+
+            successes = [r for r in results if isinstance(r, str)]
+            exceptions = [r for r in results if isinstance(r, Exception)]
+
+            assert successes == [key], f"Iteration {iteration}: expected 1 winner, got {results}"
+            assert len(exceptions) == 2 and all(
+                isinstance(exc, FileExistsError) for exc in exceptions
+            ), f"Iteration {iteration}: expected 2 FileExistsErrors, got {exceptions}"
+            assert await provider.download(key) in payloads
+
+
+def test_local_storage_windows_extended_prefix_preserves_traversal_guard():
+    """Verifies Windows extended-length prefix normalization handles valid keys without weakening traversal checks."""
+    with tempfile.TemporaryDirectory() as tmp_dir, tempfile.TemporaryDirectory() as outside_dir:
+        provider = LocalStorageProvider(base_dir=tmp_dir)
+        valid_resolved = Path(f"\\\\?\\{provider.base_path}\\business\\tenant\\doc.pdf")
+        outside_resolved = Path(f"\\\\?\\{Path(outside_dir).resolve()}\\secret.pdf")
+
+        with patch("app.providers.storage.local.os.name", "nt"):
+            assert provider._strip_windows_extended_prefix(valid_resolved) == Path(
+                f"{provider.base_path}\\business\\tenant\\doc.pdf"
+            )
+            assert provider._strip_windows_extended_prefix(
+                Path("\\\\?\\UNC\\fileserver\\share\\tenant\\doc.pdf")
+            ) == Path("\\\\fileserver\\share\\tenant\\doc.pdf")
+
+            with patch.object(Path, "resolve", return_value=valid_resolved):
+                resolved = provider._resolve_path("business/tenant/doc.pdf")
+                assert resolved == Path(f"{provider.base_path}\\business\\tenant\\doc.pdf")
+
+            with patch.object(Path, "resolve", return_value=outside_resolved):
+                with pytest.raises(ValueError, match="Path traversal detected"):
+                    provider._resolve_path("business/tenant/doc.pdf")
+
+
+@pytest.mark.asyncio
 async def test_local_storage_existing_destination_never_overwritten():
     """Verifies that an existing file is strictly preserved when overwrite=False is specified."""
     with tempfile.TemporaryDirectory() as tmp_dir:

@@ -35,8 +35,27 @@ class LocalStorageProvider(StorageProvider):
                       uses `STORAGE_LOCAL_DIR` from application settings.
         """
         raw_base = base_dir or get_settings().STORAGE_LOCAL_DIR
-        self.base_path = Path(raw_base).resolve()
-        self.base_path.mkdir(parents=True, exist_ok=True)
+        resolved_base = Path(raw_base)
+        resolved_base.mkdir(parents=True, exist_ok=True)
+        self.base_path = self._strip_windows_extended_prefix(resolved_base.resolve())
+
+    @staticmethod
+    def _strip_windows_extended_prefix(path: Path) -> Path:
+        """Strips Windows extended-length prefixes added by realpath/GetFinalPathName.
+
+        On Windows, concurrent directory creation can cause ``Path.resolve()``
+        (``ntpath.realpath``) to intermittently retain a ``\\\\?\\`` or
+        ``\\\\?\\UNC\\`` prefix on the target path while ``self.base_path`` does
+        not carry one, breaking ``relative_to`` comparisons for valid keys.
+        """
+        if os.name != "nt":
+            return path
+        raw = str(path)
+        if raw.startswith("\\\\?\\UNC\\"):
+            return Path("\\\\" + raw[8:])
+        if raw.startswith("\\\\?\\"):
+            return Path(raw[4:])
+        return path
 
     def validate_key(self, key: str) -> None:
         """Validates that a storage key is well-formed and safe against path traversal.
@@ -89,17 +108,19 @@ class LocalStorageProvider(StorageProvider):
         """
         self.validate_key(key)
         normalized_key = key.replace("\\", "/").strip("/")
-        target_path = (self.base_path / normalized_key).resolve()
+        raw_target = (self.base_path / normalized_key).resolve()
+        normalized_base = self._strip_windows_extended_prefix(self.base_path)
+        target_path = self._strip_windows_extended_prefix(raw_target)
 
         try:
-            target_path.relative_to(self.base_path)
+            target_path.relative_to(normalized_base)
         except ValueError:
             raise ValueError("Path traversal detected: storage key resolves outside storage root.")
 
-        if target_path == self.base_path:
+        if target_path == normalized_base:
             raise ValueError("Storage key cannot resolve directly to the storage root directory.")
 
-        return target_path
+        return raw_target if str(self.base_path).startswith("\\\\?\\") else target_path
 
     async def upload(self, key: str, data: bytes, overwrite: bool = False) -> str:
         """Stores file data at the specified storage key asynchronously.
