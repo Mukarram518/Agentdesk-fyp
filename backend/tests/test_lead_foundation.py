@@ -597,6 +597,7 @@ async def test_alembic_0012_leads_migration_upgrade_and_downgrade_on_test_db():
         "0012_leads_table",
         "0013_lead_notification_outbox",
         "0014_appointments_table",
+        "0015_google_calendar_fields",
     )
     rev = script.get_revision("0012_leads_table")
     assert rev is not None

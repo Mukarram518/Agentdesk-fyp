@@ -220,6 +220,60 @@ class Settings(BaseSettings):
     EMAIL_SMTP_USE_SSL: bool = False
     EMAIL_TIMEOUT_SECONDS: float = 15.0
 
+    # Integration Secret Encryption & Google Calendar Configuration (Phase 10 Step 1)
+    ENCRYPTION_KEY: Union[SecretStr, None] = None
+    CALENDAR_PROVIDER: str = "mock"
+    GOOGLE_CALENDAR_REDIRECT_URI: Union[str, None] = (
+        "http://localhost:8000/api/v1/integrations/google-calendar/callback"
+    )
+    GOOGLE_CALENDAR_TIMEOUT_SECONDS: float = Field(default=8.0, gt=0.0, le=60.0)
+
+    @field_validator("ENCRYPTION_KEY", mode="before")
+    @classmethod
+    def validate_encryption_key(
+        cls, v: Union[str, SecretStr, None]
+    ) -> Union[SecretStr, None]:
+        if v is None:
+            return None
+        raw = v.get_secret_value() if isinstance(v, SecretStr) else str(v)
+        if not raw.strip():
+            return None
+        from app.core.encryption import EncryptionConfigurationError, parse_encryption_key
+
+        try:
+            parse_encryption_key(raw)
+        except EncryptionConfigurationError as exc:
+            raise ValueError(str(exc)) from exc
+        return v if isinstance(v, SecretStr) else SecretStr(raw.strip())
+
+    @field_validator("CALENDAR_PROVIDER", mode="before")
+    @classmethod
+    def validate_calendar_provider(cls, v: str) -> str:
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("CALENDAR_PROVIDER must be 'mock' or 'google'")
+        normalized = v.strip().lower()
+        if normalized not in ("mock", "google"):
+            raise ValueError("CALENDAR_PROVIDER must be 'mock' or 'google'")
+        return normalized
+
+    @field_validator("GOOGLE_CALENDAR_REDIRECT_URI", mode="before")
+    @classmethod
+    def validate_google_calendar_redirect_uri(
+        cls, v: Union[str, None]
+    ) -> Union[str, None]:
+        if v is None:
+            return None
+        if not isinstance(v, str):
+            raise ValueError("GOOGLE_CALENDAR_REDIRECT_URI must be a string")
+        cleaned = v.strip()
+        if not cleaned:
+            return None
+        if not (cleaned.startswith("http://") or cleaned.startswith("https://")):
+            raise ValueError(
+                "GOOGLE_CALENDAR_REDIRECT_URI must start with http:// or https://"
+            )
+        return cleaned
+
 
 @lru_cache()
 def get_settings() -> Settings:

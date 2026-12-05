@@ -49,6 +49,14 @@ import type {
   BusinessBookingSettings,
   BusinessBookingSettingsUpdatePayload,
 } from "@/types/appointments";
+import type {
+  GoogleCalendarConnectResponse,
+  GoogleCalendarDisconnectResponse,
+  GoogleCalendarListResponse,
+  GoogleCalendarSelectPayload,
+  GoogleCalendarSelectResponse,
+  GoogleCalendarStatus,
+} from "@/types/google-calendar";
 import {
   ApiHttpError,
   ApiNetworkError,
@@ -116,6 +124,15 @@ export type {
   BusinessBookingSettings,
   BusinessBookingSettingsUpdatePayload,
 } from "@/types/appointments";
+export type {
+  GoogleCalendarConnectResponse,
+  GoogleCalendarStatus,
+  GoogleCalendarItem,
+  GoogleCalendarListResponse,
+  GoogleCalendarSelectPayload,
+  GoogleCalendarSelectResponse,
+  GoogleCalendarDisconnectResponse,
+} from "@/types/google-calendar";
 
 export const DEFAULT_CSV_EXPORT_FILENAME = "leads.csv";
 
@@ -674,6 +691,54 @@ export class ApiClient {
     return this.patch<BusinessBookingSettings>(
       "/api/v1/businesses/current/booking-settings",
       payload
+    );
+  }
+
+  // --- Google Calendar Integration (Phase 10) ---
+
+  async getGoogleCalendarConnectUrl(options?: {
+    callbackMode?: "json" | "redirect";
+  }): Promise<GoogleCalendarConnectResponse> {
+    const params =
+      options?.callbackMode !== undefined
+        ? { callback_mode: options.callbackMode }
+        : undefined;
+    return this.get<GoogleCalendarConnectResponse>(
+      "/api/v1/integrations/google-calendar/connect",
+      {
+        params,
+        cache: "no-store",
+      }
+    );
+  }
+
+  async getGoogleCalendarStatus(): Promise<GoogleCalendarStatus> {
+    return this.get<GoogleCalendarStatus>(
+      "/api/v1/integrations/google-calendar/status",
+      { cache: "no-store" }
+    );
+  }
+
+  async listGoogleCalendars(): Promise<GoogleCalendarListResponse> {
+    return this.get<GoogleCalendarListResponse>(
+      "/api/v1/integrations/google-calendar/calendars",
+      { cache: "no-store" }
+    );
+  }
+
+  async selectGoogleCalendar(
+    payload: GoogleCalendarSelectPayload
+  ): Promise<GoogleCalendarSelectResponse> {
+    return this.post<GoogleCalendarSelectResponse>(
+      "/api/v1/integrations/google-calendar/select",
+      { calendar_id: payload.calendar_id.trim() }
+    );
+  }
+
+  async disconnectGoogleCalendar(): Promise<GoogleCalendarDisconnectResponse> {
+    return this.post<GoogleCalendarDisconnectResponse>(
+      "/api/v1/integrations/google-calendar/disconnect",
+      {}
     );
   }
 }

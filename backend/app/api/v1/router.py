@@ -7,6 +7,7 @@ from app.api.v1.business import router as business_router
 from app.api.v1.knowledge import router as knowledge_router
 from app.api.v1.agents import router as agents_router
 from app.api.v1.appointments import router as appointments_router
+from app.api.v1.integrations import router as integrations_router
 from app.api.v1.leads import router as leads_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.internal_widget import router as internal_widget_router
@@ -33,6 +34,9 @@ api_v1_router.include_router(leads_router, prefix="/leads", tags=["Leads"])
 
 # Mount Appointment management routes under v1 (/api/v1/appointments)
 api_v1_router.include_router(appointments_router, prefix="/appointments", tags=["Appointments"])
+
+# Mount Integrations routes under v1 (/api/v1/integrations)
+api_v1_router.include_router(integrations_router, prefix="/integrations", tags=["Integrations"])
 
 # Mount web chat routes under v1 (/api/v1/chat)
 api_v1_router.include_router(chat_router, prefix="/chat", tags=["Chat"])

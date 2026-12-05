@@ -123,6 +123,7 @@ def test_alembic_migration_configuration():
         "0012_leads_table",
         "0013_lead_notification_outbox",
         "0014_appointments_table",
+        "0015_google_calendar_fields",
     )
 
 
@@ -201,5 +202,6 @@ def test_alembic_accepts_test_database_in_testing_mode():
             "0012_leads_table",
             "0013_lead_notification_outbox",
             "0014_appointments_table",
+            "0015_google_calendar_fields",
         )
     )

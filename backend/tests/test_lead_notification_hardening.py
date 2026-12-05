@@ -654,6 +654,7 @@ async def test_alembic_0013_outbox_migration_upgrade_and_downgrade_on_test_db():
     assert script.get_current_head() in (
         "0013_lead_notification_outbox",
         "0014_appointments_table",
+        "0015_google_calendar_fields",
     )
     assert any(
         job.coroutine == recover_pending_lead_notifications

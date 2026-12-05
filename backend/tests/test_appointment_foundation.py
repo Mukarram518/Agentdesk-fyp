@@ -518,7 +518,10 @@ async def test_alembic_0014_appointments_migration_upgrade_and_downgrade_on_test
     alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
 
     script = ScriptDirectory.from_config(alembic_cfg)
-    assert script.get_current_head() == "0014_appointments_table"
+    assert script.get_current_head() in (
+        "0014_appointments_table",
+        "0015_google_calendar_fields",
+    )
     rev = script.get_revision("0014_appointments_table")
     assert rev is not None
     assert rev.down_revision == "0013_lead_notification_outbox"
@@ -550,28 +553,31 @@ async def test_alembic_0014_appointments_migration_upgrade_and_downgrade_on_test
         assert "timezone" not in biz_cols_down
         assert "operating_hours" not in biz_cols_down
         assert "default_appointment_duration_minutes" not in biz_cols_down
+
+        await asyncio.to_thread(
+            command.upgrade, alembic_cfg, "0014_appointments_table"
+        )
+        async with engine.connect() as conn:
+            tables_up, biz_cols_up, appt_indexes_up = await conn.run_sync(_inspect_schema)
+            rev_row = await conn.execute(
+                text("SELECT version_num FROM alembic_version LIMIT 1")
+            )
+            assert rev_row.scalar_one() == "0014_appointments_table"
+            ext_installed = (
+                await conn.execute(
+                    text("SELECT extname FROM pg_extension WHERE extname = 'btree_gist'")
+                )
+            ).scalar_one_or_none()
+            excl_con = (
+                await conn.execute(
+                    text(
+                        "SELECT contype::text FROM pg_constraint WHERE conname = 'uq_appointments_no_active_overlap'"
+                    )
+                )
+            ).scalar_one_or_none()
     finally:
         await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
         await engine.dispose()
-
-    async with engine.connect() as conn:
-        tables_up, biz_cols_up, appt_indexes_up = await conn.run_sync(_inspect_schema)
-        rev_row = await conn.execute(
-            text("SELECT version_num FROM alembic_version LIMIT 1")
-        )
-        assert rev_row.scalar_one() == "0014_appointments_table"
-        ext_installed = (
-            await conn.execute(
-                text("SELECT extname FROM pg_extension WHERE extname = 'btree_gist'")
-            )
-        ).scalar_one_or_none()
-        excl_con = (
-            await conn.execute(
-                text(
-                    "SELECT contype::text FROM pg_constraint WHERE conname = 'uq_appointments_no_active_overlap'"
-                )
-            )
-        ).scalar_one_or_none()
 
     assert "appointments" in tables_up
     assert {"timezone", "operating_hours", "default_appointment_duration_minutes"}.issubset(

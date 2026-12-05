@@ -1,12 +1,55 @@
 """Business database repository."""
 
+from dataclasses import dataclass, field
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
+from pydantic import SecretStr
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.encryption import decrypt_secret, encrypt_secret
 from app.models.business import Business
 from app.models.business_member import BusinessMember
+
+_UNSET: Any = object()
+
+
+@dataclass(frozen=True, repr=False)
+class BusinessCalendarIntegration:
+    """Tenant-scoped view of a business's Google Calendar integration data."""
+
+    business_id: uuid.UUID
+    google_calendar_id: Optional[str]
+    google_calendar_account_email: Optional[str]
+    google_refresh_token: Optional[str] = field(default=None, repr=False)
+    has_refresh_token: bool = False
+
+    def __repr__(self) -> str:
+        return (
+            f"BusinessCalendarIntegration(business_id={self.business_id!r}, "
+            f"google_calendar_id={self.google_calendar_id!r}, "
+            f"google_calendar_account_email={self.google_calendar_account_email!r}, "
+            f"has_refresh_token={self.has_refresh_token!r})"
+        )
+
+
+def _normalize_optional_calendar_field(
+    value: Optional[str],
+    *,
+    field_name: str,
+    max_length: int = 255,
+    lowercase: bool = False,
+) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError(f"{field_name} must be a string or None.")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    if len(cleaned) > max_length:
+        raise ValueError(f"{field_name} must not exceed {max_length} characters.")
+    return cleaned.lower() if lowercase else cleaned
 
 
 class BusinessRepository:
@@ -168,6 +211,164 @@ class BusinessRepository:
             business.operating_hours = operating_hours
         if default_appointment_duration_minutes is not None:
             business.default_appointment_duration_minutes = default_appointment_duration_minutes
+
+        await db.flush()
+        await db.refresh(business)
+        return business
+
+    async def save_google_calendar_integration(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        google_calendar_id: Optional[str] = None,
+        google_calendar_account_email: Optional[str] = None,
+        refresh_token: str,
+        only_active: bool = True,
+        encryption_key: Optional[Union[str, SecretStr, bytes]] = None,
+    ) -> Optional[Business]:
+        """Encrypt and persist Google Calendar integration fields for a tenant business."""
+        if not isinstance(refresh_token, str) or not refresh_token.strip():
+            raise ValueError("refresh_token must be a non-empty string.")
+
+        clean_calendar_id = _normalize_optional_calendar_field(
+            google_calendar_id,
+            field_name="google_calendar_id",
+        )
+        clean_account_email = _normalize_optional_calendar_field(
+            google_calendar_account_email,
+            field_name="google_calendar_account_email",
+            lowercase=True,
+        )
+
+        business = await self.get_by_id(db, business_id=business_id, only_active=only_active)
+        if business is None:
+            return None
+
+        business.google_calendar_id = clean_calendar_id
+        business.google_calendar_account_email = clean_account_email
+        business.google_refresh_token = encrypt_secret(
+            refresh_token,
+            business_id=business_id,
+            encryption_key=encryption_key,
+        )
+
+        await db.flush()
+        await db.refresh(business)
+        return business
+
+    async def get_google_calendar_integration(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        only_active: bool = True,
+        include_refresh_token: bool = True,
+        encryption_key: Optional[Union[str, SecretStr, bytes]] = None,
+    ) -> Optional[BusinessCalendarIntegration]:
+        """Retrieve Google Calendar integration fields for a business, decrypting refresh token if requested."""
+        stmt = (
+            select(Business)
+            .where(Business.id == business_id)
+            .execution_options(populate_existing=True)
+        )
+        if only_active:
+            stmt = stmt.where(Business.is_active == True)  # noqa: E712
+        result = await db.execute(stmt)
+        business = result.scalar_one_or_none()
+        if business is None:
+            return None
+
+        encrypted_token = business.google_refresh_token
+        has_token = bool(encrypted_token)
+        decrypted_token: Optional[str] = None
+        if include_refresh_token and encrypted_token is not None:
+            decrypted_token = decrypt_secret(
+                encrypted_token,
+                business_id=business_id,
+                encryption_key=encryption_key,
+            )
+
+        return BusinessCalendarIntegration(
+            business_id=business.id,
+            google_calendar_id=business.google_calendar_id,
+            google_calendar_account_email=business.google_calendar_account_email,
+            google_refresh_token=decrypted_token,
+            has_refresh_token=has_token,
+        )
+
+    async def update_google_calendar_integration(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        google_calendar_id: Any = _UNSET,
+        google_calendar_account_email: Any = _UNSET,
+        refresh_token: Any = _UNSET,
+        only_active: bool = True,
+        encryption_key: Optional[Union[str, SecretStr, bytes]] = None,
+    ) -> Optional[Business]:
+        """Partially update selected Google Calendar fields for a tenant business."""
+        clean_calendar_id = (
+            _normalize_optional_calendar_field(
+                google_calendar_id,
+                field_name="google_calendar_id",
+            )
+            if google_calendar_id is not _UNSET
+            else _UNSET
+        )
+        clean_account_email = (
+            _normalize_optional_calendar_field(
+                google_calendar_account_email,
+                field_name="google_calendar_account_email",
+                lowercase=True,
+            )
+            if google_calendar_account_email is not _UNSET
+            else _UNSET
+        )
+        encrypted_token: Any = _UNSET
+        if refresh_token is not _UNSET:
+            if refresh_token is None:
+                encrypted_token = None
+            elif not isinstance(refresh_token, str) or not refresh_token.strip():
+                raise ValueError("refresh_token must be a non-empty string or None.")
+            else:
+                encrypted_token = encrypt_secret(
+                    refresh_token,
+                    business_id=business_id,
+                    encryption_key=encryption_key,
+                )
+
+        business = await self.get_by_id(db, business_id=business_id, only_active=only_active)
+        if business is None:
+            return None
+
+        if clean_calendar_id is not _UNSET:
+            business.google_calendar_id = clean_calendar_id
+        if clean_account_email is not _UNSET:
+            business.google_calendar_account_email = clean_account_email
+        if encrypted_token is not _UNSET:
+            business.google_refresh_token = encrypted_token
+
+        await db.flush()
+        await db.refresh(business)
+        return business
+
+    async def clear_google_calendar_integration(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        only_active: bool = True,
+    ) -> Optional[Business]:
+        """Clear Google Calendar integration fields for a business within active transaction."""
+        business = await self.get_by_id(db, business_id=business_id, only_active=only_active)
+        if business is None:
+            return None
+
+        business.google_calendar_id = None
+        business.google_calendar_account_email = None
+        business.google_refresh_token = None
 
         await db.flush()
         await db.refresh(business)

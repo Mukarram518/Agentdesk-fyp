@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from app.core.logging import logger
 from app.orchestrator.schemas import AgentType
 from app.services.appointment_service import (
+    AppointmentCalendarSyncError,
     AppointmentConflictError,
     AppointmentNotFoundError,
     AppointmentOutsideOperatingHoursError,
@@ -327,6 +328,12 @@ def _booking_error_result(exc: Exception) -> ToolResult:
             error=str(exc),
             error_code="CONFIRMATION_SERVICE_UNAVAILABLE",
         )
+    if isinstance(exc, AppointmentCalendarSyncError):
+        return ToolResult(
+            success=False,
+            error="Calendar service is temporarily unavailable. Please try again shortly.",
+            error_code="CALENDAR_SYNC_UNAVAILABLE",
+        )
     if isinstance(exc, AppointmentConflictError):
         return ToolResult(
             success=False,
@@ -472,7 +479,11 @@ class CheckAppointmentAvailabilityTool(BaseTool):
                 target_date=validated.date,
                 duration_minutes=validated.duration_minutes,
             )
-        except (AppointmentNotFoundError, AppointmentValidationError) as exc:
+        except (
+            AppointmentCalendarSyncError,
+            AppointmentNotFoundError,
+            AppointmentValidationError,
+        ) as exc:
             return _booking_error_result(exc)
 
         tz = ZoneInfo(availability.timezone)
@@ -580,6 +591,7 @@ class CreateAppointmentTool(BaseTool):
                 )
             )
         except (
+            AppointmentCalendarSyncError,
             AppointmentConflictError,
             AppointmentOutsideOperatingHoursError,
             AppointmentPastTimeError,
@@ -635,6 +647,7 @@ class CreateAppointmentTool(BaseTool):
                 service=clean_payload.service,
             )
         except (
+            AppointmentCalendarSyncError,
             AppointmentConflictError,
             AppointmentOutsideOperatingHoursError,
             AppointmentPastTimeError,
@@ -722,6 +735,7 @@ class RescheduleAppointmentTool(BaseTool):
                 )
             )
         except (
+            AppointmentCalendarSyncError,
             AppointmentConflictError,
             AppointmentOutsideOperatingHoursError,
             AppointmentPastTimeError,
@@ -781,6 +795,7 @@ class RescheduleAppointmentTool(BaseTool):
                 duration_minutes=resolved_duration,
             )
         except (
+            AppointmentCalendarSyncError,
             AppointmentConflictError,
             AppointmentOutsideOperatingHoursError,
             AppointmentPastTimeError,
@@ -916,6 +931,7 @@ class CancelAppointmentTool(BaseTool):
                 customer_email=validated.customer_email,
             )
         except (
+            AppointmentCalendarSyncError,
             AppointmentTransitionError,
             AppointmentOwnershipError,
             AppointmentNotFoundError,

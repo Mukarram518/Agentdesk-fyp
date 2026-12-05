@@ -15,7 +15,12 @@ import {
   TrashIcon,
 } from "@/components/ui/icons";
 import type { AppointmentStore } from "@/lib/appointments/appointment-store";
+import type { GoogleCalendarStore } from "@/lib/appointments/google-calendar-store";
 import { useBookingSettings } from "@/lib/appointments/use-appointments";
+import {
+  GoogleCalendarSettingsCard,
+  type GoogleCalendarCallbackNotice,
+} from "./GoogleCalendarSettingsCard";
 import {
   WEEKDAY_KEYS,
   type BusinessBookingSettings,
@@ -35,7 +40,10 @@ export interface BookingSettingsViewProps {
   businessId?: string | null;
   businessName?: string | null;
   store?: AppointmentStore;
+  calendarStore?: GoogleCalendarStore;
   autoFetch?: boolean;
+  calendarCallbackNotice?: GoogleCalendarCallbackNotice | null;
+  onDismissCalendarCallbackNotice?: () => void;
 }
 
 function cloneOperatingHours(source?: OperatingHours | null): OperatingHours {
@@ -512,7 +520,10 @@ export function BookingSettingsView({
   businessId,
   businessName,
   store,
+  calendarStore,
   autoFetch = true,
+  calendarCallbackNotice = null,
+  onDismissCalendarCallbackNotice,
 }: BookingSettingsViewProps) {
   const {
     settings,
@@ -610,6 +621,14 @@ export function BookingSettingsView({
         saveError={saveError}
         onUpdateSettings={updateSettings}
         onClearErrors={clearErrors}
+      />
+
+      <GoogleCalendarSettingsCard
+        businessId={businessId}
+        store={calendarStore}
+        autoFetch={autoFetch}
+        callbackNotice={calendarCallbackNotice}
+        onDismissCallbackNotice={onDismissCalendarCallbackNotice}
       />
     </div>
   );

@@ -9,3 +9,5 @@ export * from "./AppointmentDetailDrawer";
 export * from "./AppointmentCreateModal";
 export * from "./AppointmentsView";
 export * from "./BookingSettingsView";
+export * from "./GoogleCalendarDisconnectDialog";
+export * from "./GoogleCalendarSettingsCard";

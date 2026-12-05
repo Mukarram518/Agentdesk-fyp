@@ -23,3 +23,4 @@ transformers>=4.40.0
 sentence-transformers>=3.0.0
 arq>=0.26.1
 groq>=0.11.0
+cryptography>=43.0.0

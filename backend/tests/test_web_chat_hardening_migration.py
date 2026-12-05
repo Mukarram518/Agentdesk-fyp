@@ -45,6 +45,7 @@ def test_migration_chain_and_head_revision():
         "0012_leads_table",
         "0013_lead_notification_outbox",
         "0014_appointments_table",
+        "0015_google_calendar_fields",
     )
 
     # Verify revision details and parent lineage

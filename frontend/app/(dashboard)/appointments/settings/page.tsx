@@ -1,18 +1,49 @@
 "use client";
 
-import React, { useEffect } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/AppShell";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { AlertCircleIcon } from "@/components/ui/icons";
-import { BookingSettingsView } from "@/components/appointments/BookingSettingsView";
+import {
+  BookingSettingsView,
+  type GoogleCalendarCallbackNotice,
+} from "@/components/appointments";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { useBusiness } from "@/lib/business/BusinessContext";
+
+function readCalendarCallbackNotice(): GoogleCalendarCallbackNotice | null {
+  if (typeof window === "undefined") {
+    return null;
+  }
+  const params = new URLSearchParams(window.location.search);
+  const gcalStatus = params.get("google_calendar");
+  if (gcalStatus === "connected" || gcalStatus === "error") {
+    return {
+      status: gcalStatus,
+      reason: params.get("reason"),
+    };
+  }
+  return null;
+}
 
 export default function AppointmentBookingSettingsPage() {
   const router = useRouter();
   const { isAuthenticated, isLoading: isAuthLoading } = useAuth();
   const { currentBusiness, isLoadingBusiness, businessError } = useBusiness();
+  const [calendarCallbackNotice, setCalendarCallbackNotice] =
+    useState<GoogleCalendarCallbackNotice | null>(readCalendarCallbackNotice);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+    const params = new URLSearchParams(window.location.search);
+    const gcalStatus = params.get("google_calendar");
+    if (gcalStatus === "connected" || gcalStatus === "error") {
+      router.replace("/appointments/settings", { scroll: false });
+    }
+  }, [router]);
 
   useEffect(() => {
     if (!isAuthLoading && !isAuthenticated) {
@@ -89,6 +120,10 @@ export default function AppointmentBookingSettingsPage() {
           <BookingSettingsView
             businessId={currentBusiness.id}
             businessName={currentBusiness.name}
+            calendarCallbackNotice={calendarCallbackNotice}
+            onDismissCalendarCallbackNotice={() =>
+              setCalendarCallbackNotice(null)
+            }
           />
         )}
       </div>

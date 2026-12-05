@@ -17,6 +17,24 @@ from app.models.appointment import (
     PERMITTED_APPOINTMENT_STATUS_TRANSITIONS,
 )
 from app.models.business import Business, WEEKDAY_KEYS
+from app.providers.calendar import (
+    CalendarAuthenticationError,
+    CalendarAvailabilityRequest,
+    CalendarConfigurationError,
+    CalendarConflictError,
+    CalendarCredentials,
+    CalendarEventCancelRequest,
+    CalendarEventCreateRequest,
+    CalendarEventUpdateRequest,
+    CalendarPermissionError,
+    CalendarProvider,
+    CalendarProviderError,
+    CalendarRateLimitError,
+    CalendarTimeoutError,
+    CalendarUnavailableError,
+    CalendarValidationError,
+    get_calendar_provider,
+)
 from app.repositories.appointment_repository import (
     AppointmentCrossTenantConversationError,
     AppointmentOverlapError,
@@ -106,6 +124,18 @@ class AppointmentValidationError(ValueError, AppointmentServiceError):
     def __init__(self, message: str) -> None:
         ValueError.__init__(self, message)
         AppointmentServiceError.__init__(self, message, status_code=422)
+
+
+class AppointmentCalendarSyncError(AppointmentServiceError):
+    """Raised when Google Calendar availability lookup or event sync fails."""
+
+    def __init__(
+        self,
+        message: str = "Unable to synchronize with connected Google Calendar.",
+        *,
+        status_code: int = 502,
+    ) -> None:
+        super().__init__(message, status_code=status_code)
 
 
 def _is_real_async_session(db: Any) -> bool:
@@ -201,18 +231,225 @@ def _extract_filter_query_kwargs(filters: AppointmentFilterParams) -> dict[str, 
     }
 
 
+def _subtract_interval(
+    busy_start: datetime,
+    busy_end: datetime,
+    ignore_start: datetime,
+    ignore_end: datetime,
+) -> List[Tuple[datetime, datetime]]:
+    """Subtract `[ignore_start, ignore_end)` from `[busy_start, busy_end)` to avoid self-conflict."""
+    if busy_end <= ignore_start or busy_start >= ignore_end:
+        return [(busy_start, busy_end)]
+    remainders: List[Tuple[datetime, datetime]] = []
+    if busy_start < ignore_start:
+        remainders.append((busy_start, ignore_start))
+    if busy_end > ignore_end:
+        remainders.append((ignore_end, busy_end))
+    return remainders
+
+
+def _build_calendar_event_details(
+    *,
+    customer_name: str,
+    service: Optional[str],
+) -> Tuple[str, str]:
+    summary = f"{service} — {customer_name}" if service else f"Appointment — {customer_name}"
+    description_parts = [f"Customer: {customer_name}"]
+    if service:
+        description_parts.append(f"Service: {service}")
+    return summary, "\n".join(description_parts)
+
+
 class AppointmentService:
-    """Service coordinating tenant-scoped local appointment scheduling and lifecycle rules."""
+    """Service coordinating tenant-scoped appointment scheduling, lifecycle rules, and optional Calendar sync."""
 
     def __init__(
         self,
         appointment_repo: Optional[AppointmentRepository] = None,
         business_repo: Optional[BusinessRepository] = None,
         conversation_repo: Optional[ConversationRepository] = None,
+        calendar_provider: Optional[CalendarProvider] = None,
     ) -> None:
         self.appointment_repo = appointment_repo or default_appointment_repository
         self.business_repo = business_repo or default_business_repository
         self.conversation_repo = conversation_repo or default_conversation_repository
+        self.calendar_provider = calendar_provider
+
+    def _resolve_calendar_provider(self) -> CalendarProvider:
+        if self.calendar_provider is not None:
+            return self.calendar_provider
+        return get_calendar_provider()
+
+    def _get_calendar_credentials(self, business: Business) -> Optional[CalendarCredentials]:
+        refresh_token = getattr(business, "google_refresh_token", None)
+        calendar_id = getattr(business, "google_calendar_id", None)
+        if not isinstance(refresh_token, str) or not refresh_token.strip():
+            return None
+        if not isinstance(calendar_id, str) or not calendar_id.strip():
+            return None
+        account_email = getattr(business, "google_calendar_account_email", None)
+        return CalendarCredentials(
+            business_id=business.id,
+            encrypted_refresh_token=refresh_token,
+            calendar_id=calendar_id.strip(),
+            account_email=account_email if isinstance(account_email, str) else None,
+        )
+
+    def _map_calendar_error(self, exc: CalendarProviderError) -> AppointmentServiceError:
+        if isinstance(exc, CalendarConflictError):
+            return AppointmentConflictError(
+                "Requested appointment time conflicts with an existing Google Calendar event."
+            )
+        if isinstance(exc, CalendarValidationError):
+            return AppointmentValidationError(str(exc))
+        if isinstance(exc, CalendarAuthenticationError):
+            return AppointmentCalendarSyncError(
+                "Connected Google Calendar credentials are invalid or revoked. Please reconnect Google Calendar.",
+                status_code=503,
+            )
+        if isinstance(exc, CalendarPermissionError):
+            return AppointmentCalendarSyncError(
+                "Connected Google account lacks permission for the selected calendar.",
+                status_code=503,
+            )
+        if isinstance(exc, CalendarRateLimitError):
+            return AppointmentCalendarSyncError(
+                "Google Calendar rate limit exceeded. Please try again shortly.",
+                status_code=429,
+            )
+        if isinstance(exc, CalendarTimeoutError):
+            return AppointmentCalendarSyncError(
+                "Google Calendar request timed out.",
+                status_code=504,
+            )
+        if isinstance(exc, (CalendarUnavailableError, CalendarConfigurationError)):
+            return AppointmentCalendarSyncError(
+                "Google Calendar service is temporarily unavailable.",
+                status_code=503,
+            )
+        return AppointmentCalendarSyncError(
+            "Unable to synchronize with connected Google Calendar.",
+            status_code=502,
+        )
+
+    async def _fetch_google_busy_ranges(
+        self,
+        *,
+        business: Business,
+        credentials: CalendarCredentials,
+        start_utc: datetime,
+        end_utc: datetime,
+        ignore_interval_utc: Optional[Tuple[datetime, datetime]] = None,
+    ) -> List[Tuple[datetime, datetime]]:
+        provider = self._resolve_calendar_provider()
+        try:
+            avail = await provider.get_availability(
+                credentials,
+                CalendarAvailabilityRequest(
+                    business_id=business.id,
+                    calendar_id=credentials.calendar_id,
+                    start_at=start_utc,
+                    end_at=end_utc,
+                    timezone=business.timezone,
+                ),
+            )
+        except CalendarProviderError as exc:
+            raise self._map_calendar_error(exc) from exc
+
+        ranges: List[Tuple[datetime, datetime]] = []
+        for interval in avail.busy_intervals:
+            b_start = interval.start_at.astimezone(timezone.utc)
+            b_end = interval.end_at.astimezone(timezone.utc)
+            if ignore_interval_utc is not None:
+                ranges.extend(
+                    _subtract_interval(
+                        b_start,
+                        b_end,
+                        ignore_interval_utc[0],
+                        ignore_interval_utc[1],
+                    )
+                )
+            else:
+                ranges.append((b_start, b_end))
+        return ranges
+
+    async def _ensure_no_google_conflict(
+        self,
+        *,
+        business: Business,
+        credentials: Optional[CalendarCredentials],
+        scheduled_at_utc: datetime,
+        duration_minutes: int,
+        ignore_interval_utc: Optional[Tuple[datetime, datetime]] = None,
+    ) -> None:
+        if credentials is None:
+            return
+        end_utc = scheduled_at_utc + timedelta(minutes=duration_minutes)
+        busy_ranges = await self._fetch_google_busy_ranges(
+            business=business,
+            credentials=credentials,
+            start_utc=scheduled_at_utc,
+            end_utc=end_utc,
+            ignore_interval_utc=ignore_interval_utc,
+        )
+        if any(scheduled_at_utc < b_end and end_utc > b_start for b_start, b_end in busy_ranges):
+            raise AppointmentConflictError(
+                "Requested appointment time conflicts with an existing Google Calendar event."
+            )
+
+    async def _compensate_cancel_google_event(
+        self,
+        *,
+        credentials: CalendarCredentials,
+        event_id: str,
+    ) -> None:
+        provider = self._resolve_calendar_provider()
+        try:
+            await provider.cancel_event(
+                credentials,
+                CalendarEventCancelRequest(
+                    business_id=credentials.business_id,
+                    calendar_id=credentials.calendar_id,
+                    event_id=event_id,
+                ),
+            )
+        except Exception as comp_exc:
+            logger.error(
+                f"Compensating Google event cancellation failed: business_id={credentials.business_id} "
+                f"error_type={type(comp_exc).__name__}"
+            )
+
+    async def _compensate_restore_google_event(
+        self,
+        *,
+        credentials: CalendarCredentials,
+        event_id: str,
+        summary: str,
+        description: str,
+        start_at_utc: datetime,
+        end_at_utc: datetime,
+        timezone_name: str,
+    ) -> None:
+        provider = self._resolve_calendar_provider()
+        try:
+            await provider.update_event(
+                credentials,
+                CalendarEventUpdateRequest(
+                    business_id=credentials.business_id,
+                    calendar_id=credentials.calendar_id,
+                    event_id=event_id,
+                    summary=summary,
+                    description=description,
+                    start_at=start_at_utc,
+                    end_at=end_at_utc,
+                    timezone=timezone_name,
+                ),
+            )
+        except Exception as comp_exc:
+            logger.error(
+                f"Compensating Google event restoration failed: business_id={credentials.business_id} "
+                f"error_type={type(comp_exc).__name__}"
+            )
 
     async def _commit_short_transaction(self, db: Any, appointment: Appointment) -> Appointment:
         if _is_real_async_session(db):
@@ -485,6 +722,16 @@ class AppointmentService:
             for appt in blocking
         ]
 
+        credentials = self._get_calendar_credentials(business)
+        if credentials is not None:
+            google_busy = await self._fetch_google_busy_ranges(
+                business=business,
+                credentials=credentials,
+                start_utc=day_start_utc,
+                end_utc=day_end_utc,
+            )
+            blocking_ranges.extend(google_busy)
+
         step = timedelta(minutes=effective_duration)
         available_slots: List[AvailabilitySlot] = []
         for iv_open_utc, iv_close_utc in utc_intervals:
@@ -550,10 +797,7 @@ class AppointmentService:
             duration_minutes=duration_minutes,
             now_utc=current_now,
         )
-        await self.appointment_repo.acquire_business_booking_lock(
-            db,
-            business_id=business_id,
-        )
+        # Fast pre-check outside DB lock before calling external calendar providers
         await self._ensure_no_overlap(
             db,
             business_id=business_id,
@@ -561,7 +805,48 @@ class AppointmentService:
             duration_minutes=duration_minutes,
         )
 
+        credentials = self._get_calendar_credentials(business)
+        created_google_event_id: Optional[str] = None
+        if credentials is not None:
+            await self._ensure_no_google_conflict(
+                business=business,
+                credentials=credentials,
+                scheduled_at_utc=scheduled_at_utc,
+                duration_minutes=duration_minutes,
+            )
+            provider = self._resolve_calendar_provider()
+            summary, description = _build_calendar_event_details(
+                customer_name=payload.customer_name,
+                service=payload.service,
+            )
+            try:
+                google_event = await provider.create_event(
+                    credentials,
+                    CalendarEventCreateRequest(
+                        business_id=business_id,
+                        calendar_id=credentials.calendar_id,
+                        summary=summary,
+                        description=description,
+                        start_at=scheduled_at_utc,
+                        end_at=scheduled_at_utc + timedelta(minutes=duration_minutes),
+                        timezone=business.timezone,
+                    ),
+                )
+            except CalendarProviderError as exc:
+                raise self._map_calendar_error(exc) from exc
+            created_google_event_id = google_event.event_id
+
+        await self.appointment_repo.acquire_business_booking_lock(
+            db,
+            business_id=business_id,
+        )
         try:
+            await self._ensure_no_overlap(
+                db,
+                business_id=business_id,
+                scheduled_at_utc=scheduled_at_utc,
+                duration_minutes=duration_minutes,
+            )
             appointment = await self.appointment_repo.create_appointment(
                 db,
                 business_id=business_id,
@@ -572,22 +857,51 @@ class AppointmentService:
                 scheduled_at=scheduled_at_utc,
                 duration_minutes=duration_minutes,
                 service=payload.service,
+                google_event_id=created_google_event_id,
                 status=status_value,
             )
             appointment = await self._commit_short_transaction(db, appointment)
+        except AppointmentConflictError:
+            await self._rollback_on_error(db)
+            if credentials is not None and created_google_event_id is not None:
+                await self._compensate_cancel_google_event(
+                    credentials=credentials,
+                    event_id=created_google_event_id,
+                )
+            raise
         except AppointmentOverlapError as exc:
             await self._rollback_on_error(db)
+            if credentials is not None and created_google_event_id is not None:
+                await self._compensate_cancel_google_event(
+                    credentials=credentials,
+                    event_id=created_google_event_id,
+                )
             raise AppointmentConflictError() from exc
         except AppointmentCrossTenantConversationError as exc:
             await self._rollback_on_error(db)
+            if credentials is not None and created_google_event_id is not None:
+                await self._compensate_cancel_google_event(
+                    credentials=credentials,
+                    event_id=created_google_event_id,
+                )
             raise AppointmentValidationError(str(exc)) from exc
         except IntegrityError as exc:
             await self._rollback_on_error(db)
+            if credentials is not None and created_google_event_id is not None:
+                await self._compensate_cancel_google_event(
+                    credentials=credentials,
+                    event_id=created_google_event_id,
+                )
             if AppointmentRepository._is_overlap_integrity_error(exc):
                 raise AppointmentConflictError() from exc
             raise
         except Exception:
             await self._rollback_on_error(db)
+            if credentials is not None and created_google_event_id is not None:
+                await self._compensate_cancel_google_event(
+                    credentials=credentials,
+                    event_id=created_google_event_id,
+                )
             raise
 
         logger.info(
@@ -613,30 +927,32 @@ class AppointmentService:
             raise AppointmentValidationError("payload must be an AppointmentUpdate instance.")
 
         business = await self._get_active_business(db, business_id=business_id)
-        await self.appointment_repo.acquire_business_booking_lock(
-            db,
-            business_id=business_id,
-        )
         existing = await self.appointment_repo.get_by_id(
             db,
             business_id=business_id,
             appointment_id=appointment_id,
-            for_update=True,
+            for_update=False,
         )
         if existing is None:
             raise AppointmentNotFoundError()
 
         fields_set = payload.model_fields_set
         has_schedule_fields = ("scheduled_at" in fields_set) or ("duration_minutes" in fields_set)
+        existing_id = existing.id
+        existing_google_event_id = existing.google_event_id
+        business_timezone = business.timezone
+        old_start_utc = existing.scheduled_at.astimezone(timezone.utc)
+        old_duration = existing.duration_minutes
+        old_end_utc = old_start_utc + timedelta(minutes=old_duration)
         new_start_utc = (
             _normalize_utc(payload.scheduled_at)
             if "scheduled_at" in fields_set and payload.scheduled_at is not None
-            else existing.scheduled_at.astimezone(timezone.utc)
+            else old_start_utc
         )
         new_duration = (
             _validate_positive_duration(payload.duration_minutes)
             if "duration_minutes" in fields_set and payload.duration_minutes is not None
-            else existing.duration_minutes
+            else old_duration
         )
 
         current_status = existing.status
@@ -709,35 +1025,159 @@ class AppointmentService:
                 exclude_appointment_id=existing.id,
             )
 
+        credentials = self._get_calendar_credentials(business)
+        next_google_event_id: Optional[str] = existing_google_event_id
+        comp_action: Optional[str] = None
+        old_summary, old_description = _build_calendar_event_details(
+            customer_name=existing.customer_name,
+            service=existing.service,
+        )
+
+        if credentials is not None:
+            provider = self._resolve_calendar_provider()
+            is_cancelling = (
+                next_status == AppointmentStatus.CANCELLED.value
+                and current_status != AppointmentStatus.CANCELLED.value
+            )
+            is_completing = (
+                next_status == AppointmentStatus.COMPLETED.value
+                and current_status != AppointmentStatus.COMPLETED.value
+                and not has_schedule_fields
+            )
+            metadata_changed = (
+                ("customer_name" in fields_set and next_name != existing.customer_name)
+                or ("service" in fields_set and next_service != existing.service)
+            )
+
+            if is_cancelling and existing_google_event_id:
+                try:
+                    await provider.cancel_event(
+                        credentials,
+                        CalendarEventCancelRequest(
+                            business_id=business_id,
+                            calendar_id=credentials.calendar_id,
+                            event_id=existing_google_event_id,
+                        ),
+                    )
+                except CalendarProviderError as exc:
+                    raise self._map_calendar_error(exc) from exc
+            elif not is_completing and (
+                has_schedule_fields or (metadata_changed and existing_google_event_id is not None)
+            ):
+                if has_schedule_fields:
+                    await self._ensure_no_google_conflict(
+                        business=business,
+                        credentials=credentials,
+                        scheduled_at_utc=new_start_utc,
+                        duration_minutes=new_duration,
+                        ignore_interval_utc=(
+                            (old_start_utc, old_end_utc)
+                            if existing_google_event_id is not None
+                            else None
+                        ),
+                    )
+
+                new_summary, new_description = _build_calendar_event_details(
+                    customer_name=next_name,
+                    service=next_service,
+                )
+                try:
+                    if existing_google_event_id is not None:
+                        await provider.update_event(
+                            credentials,
+                            CalendarEventUpdateRequest(
+                                business_id=business_id,
+                                calendar_id=credentials.calendar_id,
+                                event_id=existing_google_event_id,
+                                summary=new_summary,
+                                description=new_description,
+                                start_at=new_start_utc if has_schedule_fields else None,
+                                end_at=(
+                                    new_start_utc + timedelta(minutes=new_duration)
+                                    if has_schedule_fields
+                                    else None
+                                ),
+                                timezone=business_timezone if has_schedule_fields else None,
+                            ),
+                        )
+                        comp_action = "restore"
+                    elif has_schedule_fields:
+                        created_ev = await provider.create_event(
+                            credentials,
+                            CalendarEventCreateRequest(
+                                business_id=business_id,
+                                calendar_id=credentials.calendar_id,
+                                summary=new_summary,
+                                description=new_description,
+                                start_at=new_start_utc,
+                                end_at=new_start_utc + timedelta(minutes=new_duration),
+                                timezone=business_timezone,
+                            ),
+                        )
+                        next_google_event_id = created_ev.event_id
+                        comp_action = "delete"
+                except CalendarProviderError as exc:
+                    raise self._map_calendar_error(exc) from exc
+
+        await self.appointment_repo.acquire_business_booking_lock(
+            db,
+            business_id=business_id,
+        )
         try:
+            locked = await self.appointment_repo.get_by_id(
+                db,
+                business_id=business_id,
+                appointment_id=appointment_id,
+                for_update=True,
+            )
+            if locked is None:
+                raise AppointmentNotFoundError()
+            if has_schedule_fields:
+                await self._ensure_no_overlap(
+                    db,
+                    business_id=business_id,
+                    scheduled_at_utc=new_start_utc,
+                    duration_minutes=new_duration,
+                    exclude_appointment_id=locked.id,
+                )
             updated = await self.appointment_repo.update_appointment(
                 db,
                 business_id=business_id,
-                appointment_id=existing.id,
+                appointment_id=locked.id,
                 customer_name=next_name,
                 customer_phone=next_phone,
                 customer_email=next_email,
                 scheduled_at=new_start_utc,
                 duration_minutes=new_duration,
                 service=next_service,
+                google_event_id=next_google_event_id,
                 status=next_status,
             )
             if updated is None:
                 await self._rollback_on_error(db)
                 raise AppointmentNotFoundError()
             updated = await self._commit_short_transaction(db, updated)
-        except AppointmentOverlapError as exc:
+        except Exception as exc:
             await self._rollback_on_error(db)
-            raise AppointmentConflictError() from exc
-        except IntegrityError as exc:
-            await self._rollback_on_error(db)
-            if AppointmentRepository._is_overlap_integrity_error(exc):
+            if credentials is not None and comp_action == "restore" and existing_google_event_id:
+                await self._compensate_restore_google_event(
+                    credentials=credentials,
+                    event_id=existing_google_event_id,
+                    summary=old_summary,
+                    description=old_description,
+                    start_at_utc=old_start_utc,
+                    end_at_utc=old_end_utc,
+                    timezone_name=business_timezone,
+                )
+            elif credentials is not None and comp_action == "delete" and next_google_event_id:
+                await self._compensate_cancel_google_event(
+                    credentials=credentials,
+                    event_id=next_google_event_id,
+                )
+            if isinstance(exc, AppointmentOverlapError):
                 raise AppointmentConflictError() from exc
-            raise
-        except AppointmentNotFoundError:
-            raise
-        except Exception:
-            await self._rollback_on_error(db)
+            if isinstance(exc, IntegrityError) and AppointmentRepository._is_overlap_integrity_error(exc):
+                raise AppointmentConflictError() from exc
             raise
 
         logger.info(
@@ -757,11 +1197,12 @@ class AppointmentService:
         _validate_uuid_arg(business_id, field_name="business_id")
         _validate_uuid_arg(appointment_id, field_name="appointment_id")
 
+        business = await self._get_active_business(db, business_id=business_id)
         existing = await self.appointment_repo.get_by_id(
             db,
             business_id=business_id,
             appointment_id=appointment_id,
-            for_update=True,
+            for_update=False,
         )
         if existing is None:
             raise AppointmentNotFoundError()
@@ -772,18 +1213,54 @@ class AppointmentService:
                 f"Cannot cancel an appointment in '{existing.status}' status."
             )
 
+        credentials = self._get_calendar_credentials(business)
+        if credentials is not None and existing.google_event_id:
+            provider = self._resolve_calendar_provider()
+            try:
+                await provider.cancel_event(
+                    credentials,
+                    CalendarEventCancelRequest(
+                        business_id=business_id,
+                        calendar_id=credentials.calendar_id,
+                        event_id=existing.google_event_id,
+                    ),
+                )
+            except CalendarProviderError as exc:
+                raise self._map_calendar_error(exc) from exc
+
+        await self.appointment_repo.acquire_business_booking_lock(
+            db,
+            business_id=business_id,
+        )
         try:
+            locked = await self.appointment_repo.get_by_id(
+                db,
+                business_id=business_id,
+                appointment_id=appointment_id,
+                for_update=True,
+            )
+            if locked is None:
+                await self._rollback_on_error(db)
+                raise AppointmentNotFoundError()
+            locked_permitted = PERMITTED_APPOINTMENT_STATUS_TRANSITIONS.get(
+                locked.status, frozenset()
+            )
+            if AppointmentStatus.CANCELLED.value not in locked_permitted:
+                await self._rollback_on_error(db)
+                raise AppointmentTransitionError(
+                    f"Cannot cancel an appointment in '{locked.status}' status."
+                )
             updated = await self.appointment_repo.update_appointment(
                 db,
                 business_id=business_id,
-                appointment_id=existing.id,
+                appointment_id=locked.id,
                 status=AppointmentStatus.CANCELLED.value,
             )
             if updated is None:
                 await self._rollback_on_error(db)
                 raise AppointmentNotFoundError()
             updated = await self._commit_short_transaction(db, updated)
-        except AppointmentNotFoundError:
+        except (AppointmentNotFoundError, AppointmentTransitionError):
             raise
         except Exception:
             await self._rollback_on_error(db)
@@ -854,10 +1331,6 @@ class AppointmentService:
     ) -> Appointment:
         """Reschedules a confirmed appointment after verifying business, conversation, and contact ownership."""
         _validate_uuid_arg(business_id, field_name="business_id")
-        await self.appointment_repo.acquire_business_booking_lock(
-            db,
-            business_id=business_id,
-        )
         existing = await self._verify_customer_ownership(
             db,
             business_id=business_id,
@@ -865,6 +1338,7 @@ class AppointmentService:
             appointment_id=appointment_id,
             customer_phone=customer_phone,
             customer_email=customer_email,
+            for_update=False,
         )
 
         permitted_targets = PERMITTED_APPOINTMENT_STATUS_TRANSITIONS.get(
@@ -907,6 +1381,7 @@ class AppointmentService:
             appointment_id=appointment_id,
             customer_phone=customer_phone,
             customer_email=customer_email,
+            for_update=False,
         )
         return await self.cancel_appointment(
             db,
@@ -980,6 +1455,12 @@ class AppointmentService:
             scheduled_at_utc=scheduled_utc,
             duration_minutes=resolved_duration,
         )
+        await self._ensure_no_google_conflict(
+            business=business,
+            credentials=self._get_calendar_credentials(business),
+            scheduled_at_utc=scheduled_utc,
+            duration_minutes=resolved_duration,
+        )
         return business, payload, resolved_duration
 
     async def validate_customer_reschedule_preconditions(
@@ -1037,6 +1518,21 @@ class AppointmentService:
             duration_minutes=resolved_duration,
             exclude_appointment_id=existing.id,
         )
+        await self._ensure_no_google_conflict(
+            business=business,
+            credentials=self._get_calendar_credentials(business),
+            scheduled_at_utc=new_start_utc,
+            duration_minutes=resolved_duration,
+            ignore_interval_utc=(
+                (
+                    existing.scheduled_at.astimezone(timezone.utc),
+                    existing.scheduled_at.astimezone(timezone.utc)
+                    + timedelta(minutes=existing.duration_minutes),
+                )
+                if existing.google_event_id is not None
+                else None
+            ),
+        )
         return business, existing, new_start_utc, resolved_duration
 
     async def validate_customer_cancel_preconditions(
@@ -1071,6 +1567,7 @@ class AppointmentService:
 appointment_service = AppointmentService()
 
 __all__ = [
+    "AppointmentCalendarSyncError",
     "AppointmentConflictError",
     "AppointmentNotFoundError",
     "AppointmentOutsideOperatingHoursError",

@@ -146,6 +146,7 @@ class AppointmentRepository:
         customer_email: Optional[str] = None,
         service: Optional[str] = None,
         conversation_id: Optional[uuid.UUID] = None,
+        google_event_id: Optional[str] = None,
         status: str = AppointmentStatus.CONFIRMED.value,
     ) -> Appointment:
         """Creates and flushes a tenant-scoped appointment using a savepoint to trap DB constraint violations."""
@@ -165,6 +166,7 @@ class AppointmentRepository:
             scheduled_at=scheduled_at,
             duration_minutes=duration_minutes,
             service=service,
+            google_event_id=google_event_id,
             status=status,
         )
 
@@ -302,6 +304,7 @@ class AppointmentRepository:
         scheduled_at: Any = _UNSET,
         duration_minutes: Any = _UNSET,
         service: Any = _UNSET,
+        google_event_id: Any = _UNSET,
         status: Any = _UNSET,
     ) -> Optional[Appointment]:
         """Updates mutable fields of a tenant-owned appointment under row lock and overlap protection."""
@@ -326,6 +329,8 @@ class AppointmentRepository:
             appointment.duration_minutes = duration_minutes
         if service is not _UNSET:
             appointment.service = service
+        if google_event_id is not _UNSET:
+            appointment.google_event_id = google_event_id
         if status is not _UNSET:
             appointment.status = status
 

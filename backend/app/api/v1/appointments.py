@@ -25,6 +25,7 @@ from app.schemas.appointment import (
     SortOrder,
 )
 from app.services.appointment_service import (
+    AppointmentCalendarSyncError,
     AppointmentConflictError,
     AppointmentNotFoundError,
     AppointmentOutsideOperatingHoursError,
@@ -132,6 +133,11 @@ async def get_appointment_availability(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Business not found.",
         ) from exc
+    except AppointmentCalendarSyncError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=str(exc.message),
+        ) from exc
     except (AppointmentValidationError, ValidationError, ValueError) as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
@@ -221,6 +227,11 @@ async def create_appointment(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc.message),
         ) from exc
+    except AppointmentCalendarSyncError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=str(exc.message),
+        ) from exc
     except (
         AppointmentOutsideOperatingHoursError,
         AppointmentPastTimeError,
@@ -276,6 +287,11 @@ async def update_appointment(
             status_code=status.HTTP_409_CONFLICT,
             detail=str(exc.message),
         ) from exc
+    except AppointmentCalendarSyncError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=str(exc.message),
+        ) from exc
     except (
         AppointmentOutsideOperatingHoursError,
         AppointmentPastTimeError,
@@ -326,6 +342,11 @@ async def cancel_appointment(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Appointment not found.",
+        ) from exc
+    except AppointmentCalendarSyncError as exc:
+        raise HTTPException(
+            status_code=exc.status_code,
+            detail=str(exc.message),
         ) from exc
     except (AppointmentTransitionError, AppointmentValidationError, ValueError) as exc:
         raise HTTPException(

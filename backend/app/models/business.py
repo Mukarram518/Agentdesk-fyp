@@ -5,7 +5,7 @@ import re
 from typing import Any, Dict, List, Optional, TYPE_CHECKING
 import uuid
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError, available_timezones
-from sqlalchemy import String, Boolean, DateTime, Integer, CheckConstraint, func, text
+from sqlalchemy import String, Boolean, DateTime, Integer, Text, CheckConstraint, func, text
 from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
@@ -195,6 +195,21 @@ class Business(Base):
         default=DEFAULT_APPOINTMENT_DURATION_MINUTES,
         server_default=text(str(DEFAULT_APPOINTMENT_DURATION_MINUTES)),
         nullable=False,
+    )
+    google_calendar_id: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        nullable=True,
+        default=None,
+    )
+    google_calendar_account_email: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        nullable=True,
+        default=None,
+    )
+    google_refresh_token: Mapped[Optional[str]] = mapped_column(
+        Text,
+        nullable=True,
+        default=None,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
