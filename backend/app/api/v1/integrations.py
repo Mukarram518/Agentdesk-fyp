@@ -1,4 +1,4 @@
-"""Google Calendar OAuth and per-business integration endpoints (Phase 10 Step 4)."""
+"""Google Calendar and WhatsApp owner integration endpoints (Phases 10-11)."""
 
 from typing import Literal, Optional, Tuple
 from urllib.parse import urlencode
@@ -10,6 +10,7 @@ from app.api.dependencies.auth import get_optional_current_user
 from app.api.dependencies.business import require_business_owner
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.core.rate_limit import enforce_whatsapp_integration_rate_limit
 from app.models.business import Business
 from app.models.business_member import BusinessMember
 from app.models.user import User
@@ -22,15 +23,30 @@ from app.schemas.google_calendar import (
     GoogleCalendarSelectResponse,
     GoogleCalendarStatusResponse,
 )
+from app.schemas.whatsapp_integration import (
+    WhatsAppConnectRequest,
+    WhatsAppConnectResponse,
+    WhatsAppDisconnectResponse,
+    WhatsAppIntegrationStatusResponse,
+)
 from app.services.google_calendar_service import (
     GoogleCalendarIntegrationError,
     google_calendar_service,
+)
+from app.services.whatsapp_integration_service import (
+    WhatsAppIntegrationError,
+    WhatsAppIntegrationService,
+    whatsapp_integration_service,
 )
 
 router = APIRouter()
 
 
 def _raise_http_from_integration_error(exc: GoogleCalendarIntegrationError) -> None:
+    raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
+
+
+def _raise_http_from_whatsapp_error(exc: WhatsAppIntegrationError) -> None:
     raise HTTPException(status_code=exc.status_code, detail=exc.message) from exc
 
 
@@ -191,3 +207,76 @@ async def disconnect_google_calendar(
         return await google_calendar_service.disconnect(db, business_id=business.id)
     except GoogleCalendarIntegrationError as exc:
         _raise_http_from_integration_error(exc)
+
+
+@router.get(
+    "/whatsapp/status",
+    response_model=WhatsAppIntegrationStatusResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get WhatsApp Cloud API connection status for the owner's business",
+)
+async def get_whatsapp_integration_status(
+    business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
+    db: AsyncSession = Depends(get_db),
+    service: WhatsAppIntegrationService = Depends(lambda: whatsapp_integration_service),
+) -> WhatsAppIntegrationStatusResponse:
+    """Return non-secret WhatsApp integration metadata for the authenticated owner's business."""
+    business, membership = business_and_member
+    await enforce_whatsapp_integration_rate_limit(
+        membership.user_id,
+        business.id,
+        is_mutation=False,
+    )
+    try:
+        return await service.get_status(db, business_id=business.id)
+    except WhatsAppIntegrationError as exc:
+        _raise_http_from_whatsapp_error(exc)
+
+
+@router.post(
+    "/whatsapp/connect",
+    response_model=WhatsAppConnectResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Connect or update WhatsApp Cloud API credentials for the owner's business",
+)
+async def connect_whatsapp_integration(
+    payload: WhatsAppConnectRequest,
+    business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
+    db: AsyncSession = Depends(get_db),
+    service: WhatsAppIntegrationService = Depends(lambda: whatsapp_integration_service),
+) -> WhatsAppConnectResponse:
+    """Validate and encrypt WhatsApp Cloud API credentials bound to the authenticated owner's business."""
+    business, membership = business_and_member
+    await enforce_whatsapp_integration_rate_limit(
+        membership.user_id,
+        business.id,
+        is_mutation=True,
+    )
+    try:
+        return await service.connect(db, business_id=business.id, payload=payload)
+    except WhatsAppIntegrationError as exc:
+        _raise_http_from_whatsapp_error(exc)
+
+
+@router.post(
+    "/whatsapp/disconnect",
+    response_model=WhatsAppDisconnectResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Disconnect WhatsApp Cloud API from the owner's business",
+)
+async def disconnect_whatsapp_integration(
+    business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
+    db: AsyncSession = Depends(get_db),
+    service: WhatsAppIntegrationService = Depends(lambda: whatsapp_integration_service),
+) -> WhatsAppDisconnectResponse:
+    """Disable WhatsApp integration and clear stored access credentials while keeping local history."""
+    business, membership = business_and_member
+    await enforce_whatsapp_integration_rate_limit(
+        membership.user_id,
+        business.id,
+        is_mutation=True,
+    )
+    try:
+        return await service.disconnect(db, business_id=business.id)
+    except WhatsAppIntegrationError as exc:
+        _raise_http_from_whatsapp_error(exc)

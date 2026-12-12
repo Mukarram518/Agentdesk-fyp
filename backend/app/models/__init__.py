@@ -29,7 +29,9 @@ from app.models.conversation import (  # noqa: E402
 )
 from app.models.message import (  # noqa: E402
     Message,
+    MessageDeliveryStatus,
     MessageRole,
+    VALID_MESSAGE_DELIVERY_STATUSES,
 )
 from app.models.agent_config import (  # noqa: E402
     AgentConfig,
@@ -58,6 +60,12 @@ from app.models.appointment import (  # noqa: E402
     PERMITTED_APPOINTMENT_STATUS_TRANSITIONS,
     VALID_APPOINTMENT_STATUSES,
 )
+from app.models.whatsapp_integration import WhatsAppIntegration  # noqa: E402
+from app.models.webhook_event import (  # noqa: E402
+    WebhookEvent,
+    WebhookEventStatus,
+    VALID_WEBHOOK_EVENT_STATUSES,
+)
 
 __all__ = [
     "Base",
@@ -76,7 +84,9 @@ __all__ = [
     "ConversationChannel",
     "ConversationStatus",
     "Message",
+    "MessageDeliveryStatus",
     "MessageRole",
+    "VALID_MESSAGE_DELIVERY_STATUSES",
     "AgentConfig",
     "DEFAULT_LANGUAGE_PRIORITY",
     "DEFAULT_TONE",
@@ -96,4 +106,8 @@ __all__ = [
     "ACTIVE_APPOINTMENT_STATUSES",
     "NON_BLOCKING_APPOINTMENT_STATUSES",
     "PERMITTED_APPOINTMENT_STATUS_TRANSITIONS",
+    "WhatsAppIntegration",
+    "WebhookEvent",
+    "WebhookEventStatus",
+    "VALID_WEBHOOK_EVENT_STATUSES",
 ]

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useState } from "react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
 import { AlertCircleIcon } from "@/components/ui/icons";
@@ -63,13 +63,15 @@ export function LeadFiltersBar({
   onApply,
   onReset,
 }: LeadFiltersBarProps) {
+  const [prevFilters, setPrevFilters] = useState<LeadFilters>(filters);
   const [draft, setDraft] = useState<DraftFilterState>(() => toDraft(filters));
   const [dateError, setDateError] = useState<string | null>(null);
 
-  useEffect(() => {
+  if (filters !== prevFilters) {
+    setPrevFilters(filters);
     setDraft(toDraft(filters));
     setDateError(null);
-  }, [filters]);
+  }
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();

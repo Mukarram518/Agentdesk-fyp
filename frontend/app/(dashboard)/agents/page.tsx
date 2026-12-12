@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useState, useMemo, useEffect } from "react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardHeader, CardTitle } from "@/components/ui/Card";
@@ -328,13 +329,20 @@ export function AgentConfigEditor({
 
       {/* Section 1: Agent Channel Controls */}
       <div>
-        <div className="mb-4">
-          <h2 className="text-base font-semibold text-main-text">
-            Agent Channel Controls
-          </h2>
-          <p className="text-xs text-secondary-text mt-0.5">
-            Enable or disable specialized AI agents individually according to your business needs.
-          </p>
+        <div className="mb-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-main-text">
+              Agent Channel Controls
+            </h2>
+            <p className="text-xs text-secondary-text mt-0.5">
+              Enable or disable specialized AI agents individually according to your business needs.
+            </p>
+          </div>
+          <Link href="/settings">
+            <Button type="button" variant="outline" size="sm">
+              WhatsApp Integration Settings
+            </Button>
+          </Link>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">

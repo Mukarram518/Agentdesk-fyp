@@ -140,6 +140,7 @@ def test_migration_and_sqlalchemy_model_consistency():
         "ended_at",
         "outcome",
         "summary",
+        "external_contact_id",
         "created_at",
         "updated_at",
     }
@@ -154,6 +155,9 @@ def test_migration_and_sqlalchemy_model_consistency():
         "content",
         "request_id",
         "reply_to_id",
+        "external_message_id",
+        "delivery_status",
+        "delivery_status_updated_at",
         "created_at",
     }
     assert set(msg_table.c.keys()) == expected_msg_cols

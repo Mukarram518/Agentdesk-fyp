@@ -57,6 +57,12 @@ import type {
   GoogleCalendarSelectResponse,
   GoogleCalendarStatus,
 } from "@/types/google-calendar";
+import type {
+  WhatsAppConnectPayload,
+  WhatsAppConnectResponse,
+  WhatsAppDisconnectResponse,
+  WhatsAppIntegrationStatus,
+} from "@/types/whatsapp";
 import {
   ApiHttpError,
   ApiNetworkError,
@@ -133,6 +139,12 @@ export type {
   GoogleCalendarSelectResponse,
   GoogleCalendarDisconnectResponse,
 } from "@/types/google-calendar";
+export type {
+  WhatsAppConnectPayload,
+  WhatsAppConnectResponse,
+  WhatsAppDisconnectResponse,
+  WhatsAppIntegrationStatus,
+} from "@/types/whatsapp";
 
 export const DEFAULT_CSV_EXPORT_FILENAME = "leads.csv";
 
@@ -738,6 +750,38 @@ export class ApiClient {
   async disconnectGoogleCalendar(): Promise<GoogleCalendarDisconnectResponse> {
     return this.post<GoogleCalendarDisconnectResponse>(
       "/api/v1/integrations/google-calendar/disconnect",
+      {}
+    );
+  }
+
+  // =====================================================================
+  // WhatsApp Cloud API Integration Endpoints (Phase 11 Stage 6-7)
+  // =====================================================================
+
+  async getWhatsAppStatus(): Promise<WhatsAppIntegrationStatus> {
+    return this.get<WhatsAppIntegrationStatus>(
+      "/api/v1/integrations/whatsapp/status",
+      { cache: "no-store" }
+    );
+  }
+
+  async connectWhatsApp(
+    payload: WhatsAppConnectPayload
+  ): Promise<WhatsAppConnectResponse> {
+    return this.post<WhatsAppConnectResponse>(
+      "/api/v1/integrations/whatsapp/connect",
+      {
+        phone_number_id: payload.phone_number_id.trim(),
+        waba_id: payload.waba_id?.trim() || null,
+        display_phone_number: payload.display_phone_number?.trim() || null,
+        access_token: payload.access_token.trim(),
+      }
+    );
+  }
+
+  async disconnectWhatsApp(): Promise<WhatsAppDisconnectResponse> {
+    return this.post<WhatsAppDisconnectResponse>(
+      "/api/v1/integrations/whatsapp/disconnect",
       {}
     );
   }

@@ -634,3 +634,92 @@ async def enforce_lead_export_rate_limit(
         config_error_detail="Lead export rate-limit configuration is invalid.",
         redis_client=redis_client,
     )
+
+
+async def enforce_whatsapp_webhook_rate_limit(
+    request: Request,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis IP rate limits on POST /api/v1/webhooks/whatsapp.
+
+    Security & reliability guarantees:
+    - Uses trusted client IP extraction (`TRUSTED_PROXY_IPS`-aware) to prevent header spoofing.
+    - Generous default (300 requests / 60s per IP) preserves legitimate Meta webhook bursts.
+    - Fails closed with sanitized HTTP 503 (`Retry-After: 5`) if Redis is unavailable so Meta
+      safely retries delivery rather than permitting unthrottled floods.
+    """
+    current_settings = get_settings()
+    client_ip = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
+    window = current_settings.WHATSAPP_WEBHOOK_RATE_LIMIT_WINDOW_SECONDS
+
+    rules: List[Tuple[str, int, int]] = [
+        (
+            f"rate_limit:wa_webhook:ip:{client_ip}",
+            current_settings.WHATSAPP_WEBHOOK_RATE_LIMIT_IP,
+            window,
+        ),
+    ]
+
+    await _enforce_atomic_redis_limits(
+        rules=rules,
+        rate_limit_detail="Too many WhatsApp webhook requests. Please try again later.",
+        unavailable_detail="WhatsApp webhook service temporarily unavailable. Please retry shortly.",
+        config_error_detail="WhatsApp webhook rate-limit configuration is invalid.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_whatsapp_integration_rate_limit(
+    user_id: uuid.UUID,
+    business_id: uuid.UUID,
+    *,
+    is_mutation: bool,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis rate limits on owner WhatsApp integration APIs.
+
+    Dimensions (60s window defaults):
+    - Read-only `GET /status`: user (60/60s), business (120/60s).
+    - State-mutating `POST /connect` and `POST /disconnect`: user (10/60s), business (20/60s).
+    Separate namespaces ensure status checks never exhaust credential update/disconnect capacity.
+    """
+    if not isinstance(user_id, uuid.UUID) or not isinstance(business_id, uuid.UUID):
+        logger.error("Invalid identity supplied to WhatsApp integration rate limiter.")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="WhatsApp integration rate-limit identity is invalid.",
+        )
+
+    current_settings = get_settings()
+    window = current_settings.WHATSAPP_INTEGRATION_RATE_LIMIT_WINDOW_SECONDS
+    if is_mutation:
+        scope = "mutation"
+        user_limit = current_settings.WHATSAPP_INTEGRATION_MUTATION_RATE_LIMIT_USER
+        business_limit = current_settings.WHATSAPP_INTEGRATION_MUTATION_RATE_LIMIT_BUSINESS
+    else:
+        scope = "status"
+        user_limit = current_settings.WHATSAPP_INTEGRATION_STATUS_RATE_LIMIT_USER
+        business_limit = current_settings.WHATSAPP_INTEGRATION_STATUS_RATE_LIMIT_BUSINESS
+
+    rules: List[Tuple[str, int, int]] = [
+        (
+            f"rate_limit:wa_integration:{scope}:user:{user_id}",
+            user_limit,
+            window,
+        ),
+        (
+            f"rate_limit:wa_integration:{scope}:biz:{business_id}",
+            business_limit,
+            window,
+        ),
+    ]
+
+    await _enforce_atomic_redis_limits(
+        rules=rules,
+        rate_limit_detail="Too many WhatsApp integration requests. Please try again later.",
+        unavailable_detail="WhatsApp integration service temporarily unavailable. Please retry shortly.",
+        config_error_detail="WhatsApp integration rate-limit configuration is invalid.",
+        redis_client=redis_client,
+    )

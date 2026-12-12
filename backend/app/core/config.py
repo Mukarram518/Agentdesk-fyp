@@ -167,6 +167,13 @@ class Settings(BaseSettings):
     LEAD_EXPORT_RATE_LIMIT_USER: int = Field(default=5, gt=0)
     LEAD_EXPORT_RATE_LIMIT_BUSINESS: int = Field(default=15, gt=0)
     LEAD_EXPORT_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
+    WHATSAPP_WEBHOOK_RATE_LIMIT_IP: int = Field(default=300, gt=0)
+    WHATSAPP_WEBHOOK_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
+    WHATSAPP_INTEGRATION_STATUS_RATE_LIMIT_USER: int = Field(default=60, gt=0)
+    WHATSAPP_INTEGRATION_STATUS_RATE_LIMIT_BUSINESS: int = Field(default=120, gt=0)
+    WHATSAPP_INTEGRATION_MUTATION_RATE_LIMIT_USER: int = Field(default=10, gt=0)
+    WHATSAPP_INTEGRATION_MUTATION_RATE_LIMIT_BUSINESS: int = Field(default=20, gt=0)
+    WHATSAPP_INTEGRATION_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
     TRUSTED_PROXY_IPS: Union[List[str], str] = []  # Explicit proxy IPs/CIDRs allowed to supply X-Forwarded-For
 
     @field_validator("TRUSTED_PROXY_IPS", mode="before")
@@ -228,6 +235,13 @@ class Settings(BaseSettings):
     )
     GOOGLE_CALENDAR_TIMEOUT_SECONDS: float = Field(default=8.0, gt=0.0, le=60.0)
 
+    # WhatsApp Business Cloud API Configuration (Phase 11 Stage 1)
+    WHATSAPP_PROVIDER: str = "mock"
+    WHATSAPP_APP_SECRET: Union[SecretStr, None] = None
+    WHATSAPP_VERIFY_TOKEN: Union[SecretStr, None] = None
+    WHATSAPP_API_VERSION: str = "v27.0"
+    WHATSAPP_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0, le=60.0)
+
     @field_validator("ENCRYPTION_KEY", mode="before")
     @classmethod
     def validate_encryption_key(
@@ -272,6 +286,41 @@ class Settings(BaseSettings):
             raise ValueError(
                 "GOOGLE_CALENDAR_REDIRECT_URI must start with http:// or https://"
             )
+        return cleaned
+
+    @field_validator("WHATSAPP_PROVIDER", mode="before")
+    @classmethod
+    def validate_whatsapp_provider(cls, v: str) -> str:
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("WHATSAPP_PROVIDER must be 'mock' or 'meta'")
+        normalized = v.strip().lower()
+        if normalized not in ("mock", "meta"):
+            raise ValueError("WHATSAPP_PROVIDER must be 'mock' or 'meta'")
+        return normalized
+
+    @field_validator("WHATSAPP_APP_SECRET", "WHATSAPP_VERIFY_TOKEN", mode="before")
+    @classmethod
+    def validate_optional_whatsapp_secrets(
+        cls, v: Union[str, SecretStr, None]
+    ) -> Union[SecretStr, None]:
+        if v is None:
+            return None
+        raw = v.get_secret_value() if isinstance(v, SecretStr) else str(v)
+        cleaned = raw.strip()
+        if not cleaned:
+            return None
+        return v if isinstance(v, SecretStr) else SecretStr(cleaned)
+
+    @field_validator("WHATSAPP_API_VERSION", mode="before")
+    @classmethod
+    def validate_whatsapp_api_version(cls, v: str) -> str:
+        import re
+
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("WHATSAPP_API_VERSION must be in format 'v<major>.<minor>' (e.g. 'v27.0')")
+        cleaned = v.strip()
+        if not re.fullmatch(r"v\d+\.\d+", cleaned):
+            raise ValueError("WHATSAPP_API_VERSION must be in format 'v<major>.<minor>' (e.g. 'v27.0')")
         return cleaned
 
 

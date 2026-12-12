@@ -20,9 +20,13 @@ from app.core.arq import close_arq_pool, create_arq_pool, get_arq_redis_settings
 from app.core.config import get_settings
 from app.core.redis import get_redis_client
 from app.main import app
-from app.worker.tasks import notify_owner_new_lead, process_knowledge_file
+from app.worker.tasks import (
+    notify_owner_new_lead,
+    process_knowledge_file,
+    process_whatsapp_inbound_event,
+    send_whatsapp_outbound_message,
+)
 from app.worker.settings import WorkerSettings, shutdown, startup
-from app.worker.tasks import process_knowledge_file
 
 
 def test_arq_redis_settings_configuration():
@@ -69,7 +73,12 @@ def test_worker_settings_defaults():
 
     assert WorkerSettings.max_jobs == 2
     assert WorkerSettings.job_timeout == 300
-    assert WorkerSettings.functions == [process_knowledge_file, notify_owner_new_lead]
+    assert WorkerSettings.functions == [
+        process_knowledge_file,
+        notify_owner_new_lead,
+        process_whatsapp_inbound_event,
+        send_whatsapp_outbound_message,
+    ]
     assert WorkerSettings.redis_settings.host == settings.REDIS_HOST
     assert WorkerSettings.redis_settings.port == settings.REDIS_PORT
     assert WorkerSettings.on_startup == startup

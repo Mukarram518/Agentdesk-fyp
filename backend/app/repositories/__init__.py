@@ -27,6 +27,14 @@ from app.repositories.agent_config import (
     agent_config_repository,
     AgentConfigRepository,
 )
+from app.repositories.whatsapp_integration_repository import (
+    whatsapp_integration_repository,
+    WhatsAppIntegrationRepository,
+)
+from app.repositories.webhook_event_repository import (
+    webhook_event_repository,
+    WebhookEventRepository,
+)
 
 __all__ = [
     "user_repository",
@@ -47,5 +55,9 @@ __all__ = [
     "MessageRepository",
     "agent_config_repository",
     "AgentConfigRepository",
+    "whatsapp_integration_repository",
+    "WhatsAppIntegrationRepository",
+    "webhook_event_repository",
+    "WebhookEventRepository",
 ]
 

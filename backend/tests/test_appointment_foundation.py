@@ -521,6 +521,8 @@ async def test_alembic_0014_appointments_migration_upgrade_and_downgrade_on_test
     assert script.get_current_head() in (
         "0014_appointments_table",
         "0015_google_calendar_fields",
+        "0016_whatsapp_foundation",
+        "0017_whatsapp_delivery_states",
     )
     rev = script.get_revision("0014_appointments_table")
     assert rev is not None

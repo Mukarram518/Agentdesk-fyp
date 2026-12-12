@@ -29,7 +29,29 @@ from app.services.lead_notification_service import (
     LeadNotificationStatus,
     OutboxRecoverySummary,
 )
+from app.services.whatsapp_inbound_service import (
+    WhatsAppInboundProcessResult,
+    WhatsAppInboundProcessStatus,
+    WhatsAppInboundService,
+    WhatsAppRecoverySummary,
+)
+from app.services.whatsapp_outbound_service import (
+    WhatsAppOutboundRecoverySummary,
+    WhatsAppOutboundResult,
+    WhatsAppOutboundService,
+    WhatsAppOutboundStatus,
+)
 from app.repositories.lead_outbox_repository import OUTBOX_RECOVERY_BATCH_SIZE
+from app.repositories.message_repository import (
+    WHATSAPP_OUTBOUND_PENDING_STALE_SECONDS,
+    WHATSAPP_OUTBOUND_RECOVERY_BATCH_SIZE,
+    WHATSAPP_OUTBOUND_SENDING_STALE_SECONDS,
+)
+from app.repositories.webhook_event_repository import (
+    WHATSAPP_RECOVERY_BATCH_SIZE,
+    WHATSAPP_RECOVERY_COOLDOWN_SECONDS,
+    WHATSAPP_RECOVERY_STALE_SECONDS,
+)
 
 MAX_JOB_TRIES: int = 3
 BASE_BACKOFF_SECONDS: int = 5
@@ -315,5 +337,279 @@ async def recover_pending_lead_notifications(ctx: Dict[str, Any]) -> Dict[str, A
         return {
             "status": "error",
             "error": "Outbox recovery sweep failed.",
+        }
+
+
+async def process_whatsapp_inbound_event(
+    ctx: Dict[str, Any],
+    business_id: Union[str, uuid.UUID],
+    webhook_event_id: Union[str, uuid.UUID],
+) -> Dict[str, Any]:
+    """ARQ background task processing an accepted inbound WhatsApp message event.
+
+    Guarantees:
+    - Loads WebhookEvent, inbound Message, and Conversation strictly scoped to `business_id`.
+    - Prevents duplicate AI turns via per-event distributed lock and reply idempotency.
+    - Reuses `AIOrchestrator` with `ChannelType.WHATSAPP` and persists outbound replies
+      with `delivery_status="pending"` (no Meta HTTP send in Stage 4).
+    - Retries transient failures using ARQ exponential backoff up to `MAX_JOB_TRIES`.
+    - Never logs customer message content, phone numbers, or secrets.
+    """
+    job_id = ctx.get("job_id", "local")
+    job_try = ctx.get("job_try", 1)
+    logger.info(
+        f"ARQ task process_whatsapp_inbound_event started business_id={business_id} "
+        f"event_id={webhook_event_id} (job_id={job_id}, try={job_try})"
+    )
+
+    session_factory = ctx.get("session_factory") or async_session_factory
+    lock_factory = ctx.get("lock_factory")
+    orchestrator = ctx.get("orchestrator")
+    redis_client = ctx.get("redis")
+    arq_pool = ctx.get("arq_pool")
+    if arq_pool is None and redis_client is not None and hasattr(redis_client, "enqueue_job"):
+        arq_pool = redis_client
+
+    service = WhatsAppInboundService(
+        session_factory=session_factory,
+        orchestrator=orchestrator,
+        lock_factory=lock_factory,
+    )
+
+    try:
+        result: WhatsAppInboundProcessResult = await service.process_inbound_event(
+            business_id=business_id,
+            webhook_event_id=webhook_event_id,
+            arq_pool=arq_pool,
+            redis_client=redis_client,
+        )
+
+        if result.status == WhatsAppInboundProcessStatus.FAILED_TRANSIENT:
+            if job_try < MAX_JOB_TRIES:
+                defer_seconds = BASE_BACKOFF_SECONDS * (2 ** (job_try - 1))
+                logger.warning(
+                    f"ARQ task process_whatsapp_inbound_event transient failure for "
+                    f"business_id={business_id} event_id={webhook_event_id} "
+                    f"code={result.error_code}; retrying (attempt {job_try}/{MAX_JOB_TRIES}) in {defer_seconds}s."
+                )
+                raise Retry(defer=defer_seconds)
+            logger.error(
+                f"ARQ task process_whatsapp_inbound_event exhausted retries ({MAX_JOB_TRIES}) "
+                f"for business_id={business_id} event_id={webhook_event_id} code={result.error_code}."
+            )
+            return {
+                "status": "failed_transient_max_retries",
+                "business_id": str(business_id),
+                "webhook_event_id": str(webhook_event_id),
+                "error_code": result.error_code,
+            }
+
+        return {
+            "status": result.status.value,
+            "business_id": str(result.business_id or business_id),
+            "webhook_event_id": str(result.webhook_event_id or webhook_event_id),
+            "conversation_id": str(result.conversation_id) if result.conversation_id else None,
+            "inbound_message_id": str(result.inbound_message_id) if result.inbound_message_id else None,
+            "outbound_message_id": str(result.outbound_message_id) if result.outbound_message_id else None,
+            "error_code": result.error_code,
+        }
+    except Retry:
+        raise
+    except Exception as exc:
+        logger.exception(
+            f"Unexpected unhandled exception in process_whatsapp_inbound_event "
+            f"business_id={business_id} event_id={webhook_event_id}: {type(exc).__name__}"
+        )
+        if job_try < MAX_JOB_TRIES:
+            defer_seconds = BASE_BACKOFF_SECONDS * (2 ** (job_try - 1))
+            raise Retry(defer=defer_seconds) from exc
+        return {
+            "status": "failed_unexpected",
+            "business_id": str(business_id),
+            "webhook_event_id": str(webhook_event_id),
+            "error_code": type(exc).__name__,
+        }
+
+
+async def recover_pending_whatsapp_inbound_events(
+    ctx: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Scheduled ARQ cron task recovering stale or temporarily unqueued WhatsApp inbound events.
+
+    Guarantees:
+    - Scans bounded batches of `received` WhatsApp inbound/unsupported events older
+      than a short grace window (avoiding races with live webhook requests).
+    - Re-enqueues each eligible event deterministically via `process_whatsapp_inbound_event`.
+    - Enforces retry cooldowns on transiently failed events so rapid loops cannot occur.
+    - Returns aggregate sanitized counts only (zero customer PII or secrets).
+    """
+    session_factory = ctx.get("session_factory") or async_session_factory
+    redis_client = ctx.get("redis")
+    arq_pool = ctx.get("arq_pool")
+    if arq_pool is None and redis_client is not None and hasattr(redis_client, "enqueue_job"):
+        arq_pool = redis_client
+
+    now = ctx.get("now")
+    stale_after_seconds = int(
+        ctx.get("whatsapp_recovery_stale_seconds", WHATSAPP_RECOVERY_STALE_SECONDS)
+    )
+    retry_cooldown_seconds = int(
+        ctx.get("whatsapp_recovery_cooldown_seconds", WHATSAPP_RECOVERY_COOLDOWN_SECONDS)
+    )
+    batch_size = int(ctx.get("whatsapp_recovery_batch_size", WHATSAPP_RECOVERY_BATCH_SIZE))
+
+    service = WhatsAppInboundService(session_factory=session_factory)
+    try:
+        summary: WhatsAppRecoverySummary = await service.recover_pending_events(
+            arq_pool=arq_pool,
+            now=now,
+            stale_after_seconds=stale_after_seconds,
+            retry_cooldown_seconds=retry_cooldown_seconds,
+            batch_size=batch_size,
+        )
+        return {
+            "status": "completed",
+            "scanned": summary.scanned,
+            "enqueued": summary.enqueued,
+            "deduplicated": summary.deduplicated,
+            "errors": summary.errors,
+        }
+    except Exception as exc:
+        logger.exception(
+            f"Unexpected error in ARQ task recover_pending_whatsapp_inbound_events: {type(exc).__name__}"
+        )
+        return {
+            "status": "error",
+            "error": "WhatsApp inbound recovery sweep failed.",
+        }
+
+
+async def send_whatsapp_outbound_message(
+    ctx: Dict[str, Any],
+    business_id: Union[str, uuid.UUID],
+    message_id: Union[str, uuid.UUID],
+) -> Dict[str, Any]:
+    """ARQ background task delivering a pending WhatsApp assistant message via Meta.
+
+    Guarantees:
+    - Claims `pending -> sending` in PostgreSQL before any HTTP call.
+    - Retries ONLY confirmed pre-submission failures / explicit 429 rate limits.
+    - NEVER retries ambiguous or permanent-rejection outcomes.
+    """
+    job_id = ctx.get("job_id", "local")
+    job_try = ctx.get("job_try", 1)
+    logger.info(
+        f"ARQ task send_whatsapp_outbound_message started business_id={business_id} "
+        f"message_id={message_id} (job_id={job_id}, try={job_try})"
+    )
+
+    session_factory = ctx.get("session_factory") or async_session_factory
+    messaging_provider = ctx.get("messaging_provider")
+    lock_factory = ctx.get("lock_factory")
+    redis_client = ctx.get("redis")
+
+    service = WhatsAppOutboundService(
+        session_factory=session_factory,
+        messaging_provider=messaging_provider,
+        lock_factory=lock_factory,
+    )
+
+    try:
+        result: WhatsAppOutboundResult = await service.send_outbound_message(
+            business_id=business_id,
+            message_id=message_id,
+            redis_client=redis_client,
+        )
+
+        if result.status == WhatsAppOutboundStatus.FAILED_RETRYABLE:
+            if job_try < MAX_JOB_TRIES:
+                exp_backoff = float(BASE_BACKOFF_SECONDS * (2 ** (job_try - 1)))
+                retry_after = float(result.retry_after) if result.retry_after is not None else 0.0
+                defer_seconds = min(300.0, max(1.0, max(exp_backoff, retry_after)))
+                logger.warning(
+                    f"ARQ task send_whatsapp_outbound_message retryable pre-submission failure "
+                    f"business_id={business_id} message_id={message_id} code={result.error_code}; "
+                    f"retrying (attempt {job_try}/{MAX_JOB_TRIES}) in {defer_seconds}s."
+                )
+                raise Retry(defer=defer_seconds)
+            logger.error(
+                f"ARQ task send_whatsapp_outbound_message exhausted retries ({MAX_JOB_TRIES}) "
+                f"business_id={business_id} message_id={message_id} code={result.error_code}."
+            )
+            return {
+                "status": "failed_retryable_max_retries",
+                "business_id": str(business_id),
+                "message_id": str(message_id),
+                "error_code": result.error_code,
+            }
+
+        return {
+            "status": result.status.value,
+            "business_id": str(result.business_id or business_id),
+            "message_id": str(result.message_id or message_id),
+            "external_message_id": result.external_message_id,
+            "error_code": result.error_code,
+        }
+    except Retry:
+        raise
+    except Exception as exc:
+        # Never blindly retry uncaught exceptions that may have occurred around HTTP send
+        logger.exception(
+            f"Unexpected unhandled exception in send_whatsapp_outbound_message "
+            f"business_id={business_id} message_id={message_id}: {type(exc).__name__}"
+        )
+        return {
+            "status": "failed_unexpected",
+            "business_id": str(business_id),
+            "message_id": str(message_id),
+            "error_code": type(exc).__name__,
+        }
+
+
+async def recover_pending_whatsapp_outbound_messages(
+    ctx: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Scheduled ARQ cron task moving crashed `sending` rows to `ambiguous` and re-enqueueing stale `pending` replies."""
+    session_factory = ctx.get("session_factory") or async_session_factory
+    redis_client = ctx.get("redis")
+    arq_pool = ctx.get("arq_pool")
+    if arq_pool is None and redis_client is not None and hasattr(redis_client, "enqueue_job"):
+        arq_pool = redis_client
+
+    now = ctx.get("now")
+    stale_pending_seconds = int(
+        ctx.get("whatsapp_outbound_pending_stale_seconds", WHATSAPP_OUTBOUND_PENDING_STALE_SECONDS)
+    )
+    stale_sending_seconds = int(
+        ctx.get("whatsapp_outbound_sending_stale_seconds", WHATSAPP_OUTBOUND_SENDING_STALE_SECONDS)
+    )
+    batch_size = int(
+        ctx.get("whatsapp_outbound_batch_size", WHATSAPP_OUTBOUND_RECOVERY_BATCH_SIZE)
+    )
+
+    service = WhatsAppOutboundService(session_factory=session_factory)
+    try:
+        summary: WhatsAppOutboundRecoverySummary = await service.recover_pending_outbound_messages(
+            arq_pool=arq_pool,
+            now=now,
+            stale_pending_seconds=stale_pending_seconds,
+            stale_sending_seconds=stale_sending_seconds,
+            batch_size=batch_size,
+        )
+        return {
+            "status": "completed",
+            "stale_sending_marked_ambiguous": summary.stale_sending_marked_ambiguous,
+            "pending_scanned": summary.pending_scanned,
+            "enqueued": summary.enqueued,
+            "deduplicated": summary.deduplicated,
+            "errors": summary.errors,
+        }
+    except Exception as exc:
+        logger.exception(
+            f"Unexpected error in ARQ task recover_pending_whatsapp_outbound_messages: {type(exc).__name__}"
+        )
+        return {
+            "status": "error",
+            "error": "WhatsApp outbound recovery sweep failed.",
         }
 

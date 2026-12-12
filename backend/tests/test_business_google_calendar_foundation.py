@@ -44,7 +44,11 @@ async def test_alembic_0015_google_calendar_migration_upgrade_downgrade_preserve
     alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
 
     script = ScriptDirectory.from_config(alembic_cfg)
-    assert script.get_current_head() == "0015_google_calendar_fields"
+    assert script.get_current_head() in (
+        "0015_google_calendar_fields",
+        "0016_whatsapp_foundation",
+        "0017_whatsapp_delivery_states",
+    )
     rev = script.get_revision("0015_google_calendar_fields")
     assert rev is not None
     assert rev.down_revision == "0014_appointments_table"
@@ -110,7 +114,7 @@ async def test_alembic_0015_google_calendar_migration_upgrade_downgrade_preserve
         rev_row = await conn.execute(
             text("SELECT version_num FROM alembic_version LIMIT 1")
         )
-        assert rev_row.scalar_one() == "0015_google_calendar_fields"
+        assert rev_row.scalar_one() == script.get_current_head()
 
         cal_row = (
             await conn.execute(

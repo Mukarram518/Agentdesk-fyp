@@ -1,10 +1,11 @@
 """Conversation database repository for managing conversation threads and lifecycle."""
 
 from datetime import datetime, timezone
-from typing import List, Optional
+from typing import List, Optional, Tuple
 import uuid
 
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
@@ -27,19 +28,87 @@ class ConversationRepository:
         language: str = "en",
         status: str = ConversationStatus.ACTIVE.value,
         started_at: Optional[datetime] = None,
+        external_contact_id: Optional[str] = None,
     ) -> Conversation:
         """Creates and flushes a new conversation record for a business without committing."""
+        clean_contact: Optional[str] = None
+        if external_contact_id is not None:
+            if not isinstance(external_contact_id, str) or not external_contact_id.strip():
+                raise ValueError("external_contact_id cannot be empty or whitespace-only.")
+            clean_contact = external_contact_id.strip()
+
         conversation = Conversation(
             business_id=business_id,
             channel=channel.strip() if channel else ConversationChannel.WEB.value,
             language=language.strip().lower() if language else "en",
             status=status.strip() if status else ConversationStatus.ACTIVE.value,
             started_at=started_at or datetime.now(timezone.utc),
+            external_contact_id=clean_contact,
         )
         db.add(conversation)
         await db.flush()
         await db.refresh(conversation)
         return conversation
+
+    async def get_active_whatsapp_conversation(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        external_contact_id: str,
+    ) -> Optional[Conversation]:
+        """Lookup the single active WhatsApp conversation for a tenant and customer contact."""
+        if not isinstance(external_contact_id, str) or not external_contact_id.strip():
+            return None
+        stmt = select(Conversation).where(
+            Conversation.business_id == business_id,
+            Conversation.channel == ConversationChannel.WHATSAPP.value,
+            Conversation.status == ConversationStatus.ACTIVE.value,
+            Conversation.external_contact_id == external_contact_id.strip(),
+        )
+        return (await db.execute(stmt)).scalar_one_or_none()
+
+    async def get_or_create_active_whatsapp_conversation(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        external_contact_id: str,
+        language: str = "en",
+    ) -> Tuple[Conversation, bool]:
+        """Safely retrieve or atomically create an active WhatsApp conversation for `(business_id, contact)`."""
+        if not isinstance(external_contact_id, str) or not external_contact_id.strip():
+            raise ValueError("external_contact_id must be a non-empty string.")
+        clean_contact = external_contact_id.strip()
+
+        existing = await self.get_active_whatsapp_conversation(
+            db,
+            business_id=business_id,
+            external_contact_id=clean_contact,
+        )
+        if existing is not None:
+            return existing, False
+
+        try:
+            async with db.begin_nested():
+                created = await self.create_conversation(
+                    db=db,
+                    business_id=business_id,
+                    channel=ConversationChannel.WHATSAPP.value,
+                    language=language,
+                    status=ConversationStatus.ACTIVE.value,
+                    external_contact_id=clean_contact,
+                )
+                return created, True
+        except IntegrityError:
+            existing = await self.get_active_whatsapp_conversation(
+                db,
+                business_id=business_id,
+                external_contact_id=clean_contact,
+            )
+            if existing is not None:
+                return existing, False
+            raise
 
     async def get_by_id(
         self,

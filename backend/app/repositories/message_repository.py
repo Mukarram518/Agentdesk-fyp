@@ -1,14 +1,40 @@
 """Message database repository for managing individual conversation turns."""
 
+from datetime import datetime, timedelta, timezone
 from typing import List, Optional, Tuple
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.models.conversation import Conversation
-from app.models.message import Message, MessageRole
+from app.models.conversation import Conversation, ConversationChannel
+from app.models.message import (
+    Message,
+    MessageDeliveryStatus,
+    MessageRole,
+    VALID_MESSAGE_DELIVERY_STATUSES,
+)
+
+WHATSAPP_OUTBOUND_RECOVERY_BATCH_SIZE: int = 20
+WHATSAPP_OUTBOUND_PENDING_STALE_SECONDS: int = 30
+WHATSAPP_OUTBOUND_SENDING_STALE_SECONDS: int = 120
+
+_DELIVERY_PROGRESS_ORDER = {
+    MessageDeliveryStatus.PENDING.value: 0,
+    MessageDeliveryStatus.SENDING.value: 0,
+    MessageDeliveryStatus.AMBIGUOUS.value: 0,
+    MessageDeliveryStatus.SENT.value: 1,
+    MessageDeliveryStatus.DELIVERED.value: 2,
+    MessageDeliveryStatus.READ.value: 3,
+}
+
+_PROTECTED_SUCCESSFUL_DELIVERY_STATES = frozenset(
+    {
+        MessageDeliveryStatus.DELIVERED.value,
+        MessageDeliveryStatus.READ.value,
+    }
+)
 
 
 class MessageRepository:
@@ -23,6 +49,8 @@ class MessageRepository:
         request_id: Optional[uuid.UUID] = None,
         business_id: Optional[uuid.UUID] = None,
         reply_to_id: Optional[uuid.UUID] = None,
+        external_message_id: Optional[str] = None,
+        delivery_status: Optional[str] = None,
     ) -> Message:
         """Creates and flushes a new message record without committing.
 
@@ -44,6 +72,21 @@ class MessageRepository:
         if reply_to_id is not None and normalized_role != MessageRole.ASSISTANT.value:
             raise ValueError("Only assistant messages can have a reply_to_id set.")
 
+        clean_external_id: Optional[str] = None
+        if external_message_id is not None:
+            if not isinstance(external_message_id, str) or not external_message_id.strip():
+                raise ValueError("external_message_id cannot be empty or whitespace-only.")
+            clean_external_id = external_message_id.strip()
+
+        clean_delivery_status: Optional[str] = None
+        delivery_updated_at: Optional[datetime] = None
+        if delivery_status is not None:
+            normalized_delivery = delivery_status.strip().lower() if isinstance(delivery_status, str) else ""
+            if normalized_delivery not in VALID_MESSAGE_DELIVERY_STATUSES:
+                raise ValueError(f"Invalid delivery_status '{delivery_status}'.")
+            clean_delivery_status = normalized_delivery
+            delivery_updated_at = datetime.now(timezone.utc)
+
         # Resolve business_id from parent conversation if not explicitly supplied
         effective_business_id = business_id
         if effective_business_id is None:
@@ -61,6 +104,9 @@ class MessageRepository:
             content=normalized_content,
             request_id=request_id,
             reply_to_id=reply_to_id,
+            external_message_id=clean_external_id,
+            delivery_status=clean_delivery_status,
+            delivery_status_updated_at=delivery_updated_at,
         )
         db.add(message)
         await db.flush()
@@ -96,6 +142,23 @@ class MessageRepository:
         stmt = select(Message).where(
             Message.business_id == business_id,
             Message.request_id == request_id,
+        )
+        result = await db.execute(stmt)
+        return result.scalar_one_or_none()
+
+    async def get_by_business_external_message_id(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        external_message_id: str,
+    ) -> Optional[Message]:
+        """Retrieves an inbound or outbound message strictly scoped to `(business_id, external_message_id)`."""
+        if not isinstance(external_message_id, str) or not external_message_id.strip():
+            return None
+        stmt = select(Message).where(
+            Message.business_id == business_id,
+            Message.external_message_id == external_message_id.strip(),
         )
         result = await db.execute(stmt)
         return result.scalar_one_or_none()
@@ -239,6 +302,7 @@ class MessageRepository:
         business_id: uuid.UUID,
         content: str,
         reply_to_id: uuid.UUID,
+        delivery_status: Optional[str] = None,
     ) -> Tuple[Message, bool]:
         """Creates an assistant reply linked to its user message with strict 1-to-1 idempotency.
 
@@ -270,6 +334,7 @@ class MessageRepository:
                     content=content,
                     request_id=None,
                     reply_to_id=reply_to_id,
+                    delivery_status=delivery_status,
                 )
                 return msg, True
         except IntegrityError:
@@ -278,6 +343,362 @@ class MessageRepository:
             if existing is not None:
                 return existing, False
             raise
+
+    async def create_whatsapp_message_idempotent(
+        self,
+        db: AsyncSession,
+        *,
+        conversation_id: uuid.UUID,
+        business_id: uuid.UUID,
+        role: str,
+        content: str,
+        external_message_id: str,
+        request_id: Optional[uuid.UUID] = None,
+        reply_to_id: Optional[uuid.UUID] = None,
+        delivery_status: Optional[str] = None,
+    ) -> Tuple[Message, bool]:
+        """Idempotently persist an inbound or outbound WhatsApp message scoped by `(business_id, external_message_id)`."""
+        if not isinstance(external_message_id, str) or not external_message_id.strip():
+            raise ValueError("external_message_id must be a non-empty string.")
+        clean_external_id = external_message_id.strip()
+
+        existing = await self.get_by_business_external_message_id(
+            db,
+            business_id=business_id,
+            external_message_id=clean_external_id,
+        )
+        if existing is not None:
+            return existing, False
+
+        try:
+            async with db.begin_nested():
+                msg = await self.create_message(
+                    db=db,
+                    conversation_id=conversation_id,
+                    business_id=business_id,
+                    role=role,
+                    content=content,
+                    request_id=request_id,
+                    reply_to_id=reply_to_id,
+                    external_message_id=clean_external_id,
+                    delivery_status=delivery_status,
+                )
+                return msg, True
+        except IntegrityError:
+            existing = await self.get_by_business_external_message_id(
+                db,
+                business_id=business_id,
+                external_message_id=clean_external_id,
+            )
+            if existing is not None:
+                return existing, False
+            raise
+
+    async def update_delivery_status_by_external_message_id(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        external_message_id: str,
+        delivery_status: str,
+        status_timestamp: Optional[datetime] = None,
+    ) -> Optional[Message]:
+        """Update outbound delivery status strictly scoped to `(business_id, external_message_id)`."""
+        if not isinstance(delivery_status, str) or delivery_status.strip().lower() not in VALID_MESSAGE_DELIVERY_STATUSES:
+            raise ValueError(f"Invalid delivery_status '{delivery_status}'.")
+        clean_status = delivery_status.strip().lower()
+
+        msg = await self.get_by_business_external_message_id(
+            db,
+            business_id=business_id,
+            external_message_id=external_message_id,
+        )
+        if msg is None:
+            return None
+
+        effective_ts = status_timestamp or datetime.now(timezone.utc)
+        if effective_ts.tzinfo is None:
+            effective_ts = effective_ts.replace(tzinfo=timezone.utc)
+
+        existing_ts = msg.delivery_status_updated_at
+        if existing_ts is not None and existing_ts.tzinfo is None:
+            existing_ts = existing_ts.replace(tzinfo=timezone.utc)
+
+        # Avoid regressing delivery lifecycle when webhooks arrive out of order or with clock skew
+        if (
+            clean_status == MessageDeliveryStatus.FAILED.value
+            and msg.delivery_status in _PROTECTED_SUCCESSFUL_DELIVERY_STATES
+        ):
+            return msg
+        if (
+            msg.delivery_status == MessageDeliveryStatus.FAILED.value
+            and clean_status in (
+                MessageDeliveryStatus.PENDING.value,
+                MessageDeliveryStatus.SENDING.value,
+                MessageDeliveryStatus.SENT.value,
+            )
+        ):
+            return msg
+
+        if msg.delivery_status in _DELIVERY_PROGRESS_ORDER and clean_status in _DELIVERY_PROGRESS_ORDER:
+            existing_rank = _DELIVERY_PROGRESS_ORDER[msg.delivery_status]
+            incoming_rank = _DELIVERY_PROGRESS_ORDER[clean_status]
+            if incoming_rank < existing_rank:
+                return msg
+            if (
+                incoming_rank == existing_rank
+                and status_timestamp is not None
+                and existing_ts is not None
+                and effective_ts < existing_ts
+            ):
+                return msg
+        elif (
+            status_timestamp is not None
+            and existing_ts is not None
+            and effective_ts < existing_ts
+        ):
+            return msg
+
+        msg.delivery_status = clean_status
+        msg.delivery_status_updated_at = effective_ts
+        await db.flush()
+        await db.refresh(msg)
+        return msg
+
+    async def claim_outbound_whatsapp_message(
+        self,
+        db: AsyncSession,
+        *,
+        message_id: uuid.UUID,
+        business_id: uuid.UUID,
+        claimed_at: Optional[datetime] = None,
+    ) -> Optional[Message]:
+        """Atomically transition a pending WhatsApp assistant message `pending -> sending`."""
+        claim_ts = claimed_at or datetime.now(timezone.utc)
+        eligible_conv_subq = select(Conversation.id).where(
+            Conversation.id == Message.conversation_id,
+            Conversation.business_id == business_id,
+            Conversation.channel == ConversationChannel.WHATSAPP.value,
+        )
+        stmt = (
+            update(Message)
+            .where(
+                Message.id == message_id,
+                Message.business_id == business_id,
+                Message.role == MessageRole.ASSISTANT.value,
+                Message.delivery_status == MessageDeliveryStatus.PENDING.value,
+                Message.external_message_id.is_(None),
+                eligible_conv_subq.exists(),
+            )
+            .values(
+                delivery_status=MessageDeliveryStatus.SENDING.value,
+                delivery_status_updated_at=claim_ts,
+            )
+            .returning(Message)
+            .execution_options(populate_existing=True)
+        )
+        row = (await db.execute(stmt)).scalar_one_or_none()
+        await db.flush()
+        return row
+
+    async def mark_outbound_sent(
+        self,
+        db: AsyncSession,
+        *,
+        message_id: uuid.UUID,
+        business_id: uuid.UUID,
+        external_message_id: str,
+        sent_at: Optional[datetime] = None,
+    ) -> Optional[Message]:
+        """Record Meta `wamid` and transition `sending -> sent` scoped strictly to `(message_id, business_id)`."""
+        if not isinstance(external_message_id, str) or not external_message_id.strip():
+            raise ValueError("external_message_id must be a non-empty string.")
+        clean_wamid = external_message_id.strip()
+        effective_ts = sent_at or datetime.now(timezone.utc)
+
+        stmt = (
+            update(Message)
+            .where(
+                Message.id == message_id,
+                Message.business_id == business_id,
+                Message.role == MessageRole.ASSISTANT.value,
+                Message.delivery_status.in_(
+                    (
+                        MessageDeliveryStatus.SENDING.value,
+                        MessageDeliveryStatus.AMBIGUOUS.value,
+                    )
+                ),
+            )
+            .values(
+                external_message_id=clean_wamid,
+                delivery_status=MessageDeliveryStatus.SENT.value,
+                delivery_status_updated_at=effective_ts,
+            )
+            .returning(Message)
+            .execution_options(populate_existing=True)
+        )
+        row = (await db.execute(stmt)).scalar_one_or_none()
+        await db.flush()
+        return row
+
+    async def release_sending_to_pending(
+        self,
+        db: AsyncSession,
+        *,
+        message_id: uuid.UUID,
+        business_id: uuid.UUID,
+        updated_at: Optional[datetime] = None,
+    ) -> Optional[Message]:
+        """Revert `sending -> pending` ONLY after a confirmed pre-submission retryable error."""
+        effective_ts = updated_at or datetime.now(timezone.utc)
+        stmt = (
+            update(Message)
+            .where(
+                Message.id == message_id,
+                Message.business_id == business_id,
+                Message.role == MessageRole.ASSISTANT.value,
+                Message.delivery_status == MessageDeliveryStatus.SENDING.value,
+                Message.external_message_id.is_(None),
+            )
+            .values(
+                delivery_status=MessageDeliveryStatus.PENDING.value,
+                delivery_status_updated_at=effective_ts,
+            )
+            .returning(Message)
+            .execution_options(populate_existing=True)
+        )
+        row = (await db.execute(stmt)).scalar_one_or_none()
+        await db.flush()
+        return row
+
+    async def mark_outbound_outcome(
+        self,
+        db: AsyncSession,
+        *,
+        message_id: uuid.UUID,
+        business_id: uuid.UUID,
+        delivery_status: str,
+        external_message_id: Optional[str] = None,
+        updated_at: Optional[datetime] = None,
+    ) -> Optional[Message]:
+        """Transition a `sending` (or `pending`) outbound message to `failed` or `ambiguous`."""
+        if delivery_status not in (
+            MessageDeliveryStatus.FAILED.value,
+            MessageDeliveryStatus.AMBIGUOUS.value,
+        ):
+            raise ValueError(
+                f"mark_outbound_outcome only accepts 'failed' or 'ambiguous', got '{delivery_status}'."
+            )
+        effective_ts = updated_at or datetime.now(timezone.utc)
+        values: dict[str, object] = {
+            "delivery_status": delivery_status,
+            "delivery_status_updated_at": effective_ts,
+        }
+        if external_message_id is not None and external_message_id.strip():
+            values["external_message_id"] = external_message_id.strip()
+
+        stmt = (
+            update(Message)
+            .where(
+                Message.id == message_id,
+                Message.business_id == business_id,
+                Message.role == MessageRole.ASSISTANT.value,
+                Message.delivery_status.in_(
+                    (
+                        MessageDeliveryStatus.SENDING.value,
+                        MessageDeliveryStatus.PENDING.value,
+                    )
+                ),
+            )
+            .values(**values)
+            .returning(Message)
+            .execution_options(populate_existing=True)
+        )
+        row = (await db.execute(stmt)).scalar_one_or_none()
+        await db.flush()
+        return row
+
+    async def list_pending_outbound_whatsapp_messages(
+        self,
+        db: AsyncSession,
+        *,
+        now: Optional[datetime] = None,
+        stale_after_seconds: int = WHATSAPP_OUTBOUND_PENDING_STALE_SECONDS,
+        batch_size: int = WHATSAPP_OUTBOUND_RECOVERY_BATCH_SIZE,
+    ) -> List[Message]:
+        """Return bounded stale `pending` WhatsApp assistant replies eligible for recovery."""
+        reference_now = now or datetime.now(timezone.utc)
+        stale_before = reference_now - timedelta(seconds=max(0, stale_after_seconds))
+        effective_limit = max(1, min(int(batch_size), 100))
+        effective_ts = func.coalesce(Message.delivery_status_updated_at, Message.created_at)
+
+        stmt = (
+            select(Message)
+            .join(
+                Conversation,
+                (Conversation.id == Message.conversation_id)
+                & (Conversation.business_id == Message.business_id),
+            )
+            .where(
+                Conversation.channel == ConversationChannel.WHATSAPP.value,
+                Message.role == MessageRole.ASSISTANT.value,
+                Message.delivery_status == MessageDeliveryStatus.PENDING.value,
+                Message.external_message_id.is_(None),
+                effective_ts <= stale_before,
+            )
+            .order_by(Message.created_at.asc(), Message.id.asc())
+            .limit(effective_limit)
+        )
+        return list((await db.execute(stmt)).scalars().all())
+
+    async def recover_stale_sending_messages_to_ambiguous(
+        self,
+        db: AsyncSession,
+        *,
+        now: Optional[datetime] = None,
+        stale_sending_seconds: int = WHATSAPP_OUTBOUND_SENDING_STALE_SECONDS,
+        batch_size: int = WHATSAPP_OUTBOUND_RECOVERY_BATCH_SIZE,
+    ) -> int:
+        """Move stale `sending` WhatsApp messages to `ambiguous` (never `pending`) after worker crashes."""
+        reference_now = now or datetime.now(timezone.utc)
+        stale_before = reference_now - timedelta(seconds=max(0, stale_sending_seconds))
+        effective_limit = max(1, min(int(batch_size), 100))
+        effective_ts = func.coalesce(Message.delivery_status_updated_at, Message.created_at)
+
+        candidate_ids_stmt = (
+            select(Message.id)
+            .join(
+                Conversation,
+                (Conversation.id == Message.conversation_id)
+                & (Conversation.business_id == Message.business_id),
+            )
+            .where(
+                Conversation.channel == ConversationChannel.WHATSAPP.value,
+                Message.role == MessageRole.ASSISTANT.value,
+                Message.delivery_status == MessageDeliveryStatus.SENDING.value,
+                effective_ts <= stale_before,
+            )
+            .order_by(Message.created_at.asc(), Message.id.asc())
+            .limit(effective_limit)
+        )
+        candidate_ids = list((await db.execute(candidate_ids_stmt)).scalars().all())
+        if not candidate_ids:
+            return 0
+
+        upd = (
+            update(Message)
+            .where(
+                Message.id.in_(candidate_ids),
+                Message.delivery_status == MessageDeliveryStatus.SENDING.value,
+            )
+            .values(
+                delivery_status=MessageDeliveryStatus.AMBIGUOUS.value,
+                delivery_status_updated_at=reference_now,
+            )
+        )
+        result = await db.execute(upd)
+        await db.flush()
+        return int(result.rowcount or 0)
 
 
 message_repository = MessageRepository()

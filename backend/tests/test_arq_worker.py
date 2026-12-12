@@ -40,7 +40,11 @@ from app.worker.tasks import (
     MAX_JOB_TRIES,
     notify_owner_new_lead,
     process_knowledge_file,
+    process_whatsapp_inbound_event,
     recover_pending_lead_notifications,
+    recover_pending_whatsapp_inbound_events,
+    recover_pending_whatsapp_outbound_messages,
+    send_whatsapp_outbound_message,
 )
 from tests.test_document_extractor import create_multipage_pdf_bytes
 
@@ -347,7 +351,12 @@ async def test_worker_startup_fails_when_database_unhealthy():
 
 def test_workersettings_configuration_and_instantiation():
     """12. Verifies WorkerSettings exports correct parameters and instantiates ARQ Worker."""
-    assert WorkerSettings.functions == [process_knowledge_file, notify_owner_new_lead]
+    assert WorkerSettings.functions == [
+        process_knowledge_file,
+        notify_owner_new_lead,
+        process_whatsapp_inbound_event,
+        send_whatsapp_outbound_message,
+    ]
     assert WorkerSettings.max_jobs == 2
     assert WorkerSettings.job_timeout == 300
     assert WorkerSettings.max_tries == 3
@@ -361,6 +370,14 @@ def test_workersettings_configuration_and_instantiation():
     assert worker.functions["process_knowledge_file"].coroutine == process_knowledge_file
     assert "notify_owner_new_lead" in worker.functions
     assert worker.functions["notify_owner_new_lead"].coroutine == notify_owner_new_lead
+    assert "process_whatsapp_inbound_event" in worker.functions
+    assert worker.functions["process_whatsapp_inbound_event"].coroutine == process_whatsapp_inbound_event
+    assert "send_whatsapp_outbound_message" in worker.functions
+    assert worker.functions["send_whatsapp_outbound_message"].coroutine == send_whatsapp_outbound_message
+    cron_coroutines = [job.coroutine for job in WorkerSettings.cron_jobs]
+    assert recover_pending_lead_notifications in cron_coroutines
+    assert recover_pending_whatsapp_inbound_events in cron_coroutines
+    assert recover_pending_whatsapp_outbound_messages in cron_coroutines
     assert len(WorkerSettings.cron_jobs) >= 1
     assert any(
         job.coroutine == recover_pending_lead_notifications

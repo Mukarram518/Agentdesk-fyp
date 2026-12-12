@@ -1285,10 +1285,17 @@ async def test_authoritative_calendar_weekdays_tomorrow_and_karachi_timezone_bou
     assert "Tomorrow Local Date: Saturday, 2026-12-05" in ny_ctx
 
     # Real DB + tool output checks for Asia/Karachi weekday & UTC-boundary persistence
+    now_pkt = datetime.now(ZoneInfo("Asia/Karachi"))
+    days_until_next_saturday = ((5 - now_pkt.weekday()) % 7) or 7
+    target_saturday = (now_pkt + timedelta(days=days_until_next_saturday)).date()
+    target_monday = target_saturday + timedelta(days=2)
+    target_sat_str = target_saturday.isoformat()
+    target_mon_str = target_monday.isoformat()
+
     biz, conv = await _create_biz_and_conv()
     try:
         async with async_session_factory() as db:
-            # Make Monday 2026-12-07 open all 24h boundary-adjacent (00:30-03:00 PKT) so we can book 01:00 AM PKT (20:00 UTC Dec 6)
+            # Make upcoming Monday open early (00:30-18:00 PKT) so we can book 01:00 AM PKT (20:00 UTC previous calendar day)
             early_hours = default_operating_hours()
             for day_key in WEEKDAY_KEYS:
                 early_hours[day_key] = {
@@ -1307,38 +1314,38 @@ async def test_authoritative_calendar_weekdays_tomorrow_and_karachi_timezone_bou
                 agent_type=AgentType.BOOKING,
                 channel=ChannelType.WEB,
                 conversation_id=conv.id,
-                latest_user_message="Check Dec 5 and Dec 7",
+                latest_user_message=f"Check {target_sat_str} and {target_mon_str}",
                 turn_nonce="check_wd_nonce",
             )
             sat_res = await registry.execute_tool(
                 name="check_appointment_availability",
-                raw_arguments={"date": "2026-12-05"},
+                raw_arguments={"date": target_sat_str},
                 context=ctx_check,
             )
             assert sat_res.success is True
             assert sat_res.data["weekday"] == "Saturday"
-            assert sat_res.data["formatted_date"] == "Saturday, 2026-12-05"
-            assert "Saturday, 2026-12-05" in (sat_res.formatted_text or "")
+            assert sat_res.data["formatted_date"] == f"Saturday, {target_sat_str}"
+            assert f"Saturday, {target_sat_str}" in (sat_res.formatted_text or "")
 
             mon_res = await registry.execute_tool(
                 name="check_appointment_availability",
-                raw_arguments={"date": "2026-12-07"},
+                raw_arguments={"date": target_mon_str},
                 context=ctx_check,
             )
             assert mon_res.success is True
             assert mon_res.data["weekday"] == "Monday"
-            assert mon_res.data["formatted_date"] == "Monday, 2026-12-07"
-            assert "Monday, 2026-12-07" in (mon_res.formatted_text or "")
+            assert mon_res.data["formatted_date"] == f"Monday, {target_mon_str}"
+            assert f"Monday, {target_mon_str}" in (mon_res.formatted_text or "")
 
-            # Book 2026-12-07 01:00 AM Asia/Karachi (= 2026-12-06 20:00 UTC!)
-            early_mon_iso = "2026-12-07T01:00:00+05:00"
+            # Book upcoming Monday 01:00 AM Asia/Karachi (= 20:00 UTC Sunday!)
+            early_mon_iso = f"{target_mon_str}T01:00:00+05:00"
             stage_ctx = ToolExecutionContext(
                 db=db,
                 business_id=biz.id,
                 agent_type=AgentType.BOOKING,
                 channel=ChannelType.WEB,
                 conversation_id=conv.id,
-                latest_user_message="Book Monday Dec 7 at 1 AM",
+                latest_user_message=f"Book Monday {target_mon_str} at 1 AM",
                 turn_nonce="stage_early_mon",
             )
             await registry.execute_tool(
@@ -1374,7 +1381,7 @@ async def test_authoritative_calendar_weekdays_tomorrow_and_karachi_timezone_bou
             )
             assert confirm_res.success is True
             assert confirm_res.data["weekday"] == "Monday"
-            assert confirm_res.data["scheduled_at_local"].startswith("2026-12-07T01:00:00+05:00")
-            assert "Monday, 2026-12-07 at 01:00 AM (Asia/Karachi)" in (confirm_res.formatted_text or "")
+            assert confirm_res.data["scheduled_at_local"].startswith(f"{target_mon_str}T01:00:00+05:00")
+            assert f"Monday, {target_mon_str} at 01:00 AM (Asia/Karachi)" in (confirm_res.formatted_text or "")
     finally:
         await _cleanup_biz(biz.id)

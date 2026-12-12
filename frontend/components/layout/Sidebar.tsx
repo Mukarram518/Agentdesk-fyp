@@ -35,7 +35,7 @@ export const navItems = [
   { id: "knowledge", label: "Knowledge Base", href: "/knowledge" as const, icon: KnowledgeIcon },
   { id: "agents", label: "AI Agents", href: "/agents" as const, icon: AgentsIcon },
   { id: "analytics", label: "Analytics", href: undefined, icon: AnalyticsIcon },
-  { id: "settings", label: "Settings", href: undefined, icon: SettingsIcon },
+  { id: "settings", label: "Settings", href: "/settings" as const, icon: SettingsIcon },
 ];
 
 export interface SidebarNavProps {
@@ -54,6 +54,7 @@ export function resolveSidebarActiveItem(
     if (pathname === "/appointments" || pathname.startsWith("/appointments/")) return "appointments";
     if (pathname === "/knowledge" || pathname.startsWith("/knowledge/")) return "knowledge";
     if (pathname === "/agents" || pathname.startsWith("/agents/")) return "agents";
+    if (pathname === "/settings" || pathname.startsWith("/settings/")) return "settings";
     if (pathname === "/") return activeItem || "dashboard";
   }
   return activeItem || "dashboard";

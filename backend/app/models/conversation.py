@@ -6,6 +6,7 @@ from typing import List, Optional, TYPE_CHECKING
 import uuid
 
 from sqlalchemy import (
+    CheckConstraint,
     DateTime,
     ForeignKey,
     Index,
@@ -105,6 +106,11 @@ class Conversation(Base):
         Text,
         nullable=True,
     )
+    external_contact_id: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+        default=None,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         default=datetime.utcnow,
@@ -148,8 +154,21 @@ class Conversation(Base):
 
     __table_args__ = (
         UniqueConstraint("id", "business_id", name="uq_conversations_id_business_id"),
+        CheckConstraint(
+            "external_contact_id IS NULL OR char_length(btrim(external_contact_id)) > 0",
+            name="check_conversations_external_contact_not_blank",
+        ),
         Index("ix_conversations_business_created", "business_id", "created_at"),
         Index("ix_conversations_business_status", "business_id", "status"),
+        Index(
+            "uq_conversations_active_whatsapp_contact",
+            "business_id",
+            "external_contact_id",
+            unique=True,
+            postgresql_where=text(
+                "channel = 'whatsapp' AND status = 'active' AND external_contact_id IS NOT NULL"
+            ),
+        ),
     )
 
     def __repr__(self) -> str:

@@ -19,6 +19,7 @@ if TYPE_CHECKING:
     from app.models.agent_config import AgentConfig
     from app.models.lead import Lead
     from app.models.appointment import Appointment
+    from app.models.whatsapp_integration import WhatsAppIntegration
 
 
 DEFAULT_BUSINESS_TIMEZONE: str = "Asia/Karachi"
@@ -258,6 +259,12 @@ class Business(Base):
     appointments: Mapped[List["Appointment"]] = relationship(
         "Appointment",
         back_populates="business",
+        cascade="all, delete-orphan",
+    )
+    whatsapp_integration: Mapped[Optional["WhatsAppIntegration"]] = relationship(
+        "WhatsAppIntegration",
+        back_populates="business",
+        uselist=False,
         cascade="all, delete-orphan",
     )
 

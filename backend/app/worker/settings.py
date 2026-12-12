@@ -13,7 +13,11 @@ from app.providers.storage import get_storage_provider
 from app.worker.tasks import (
     notify_owner_new_lead,
     process_knowledge_file,
+    process_whatsapp_inbound_event,
     recover_pending_lead_notifications,
+    recover_pending_whatsapp_inbound_events,
+    recover_pending_whatsapp_outbound_messages,
+    send_whatsapp_outbound_message,
 )
 
 
@@ -82,10 +86,27 @@ class WorkerSettings:
     - Uses approved application Redis connection settings.
     """
 
-    functions = [process_knowledge_file, notify_owner_new_lead]
+    functions = [
+        process_knowledge_file,
+        notify_owner_new_lead,
+        process_whatsapp_inbound_event,
+        send_whatsapp_outbound_message,
+    ]
     cron_jobs = [
         cron(
             recover_pending_lead_notifications,
+            second={0, 30},
+            run_at_startup=True,
+            unique=True,
+        ),
+        cron(
+            recover_pending_whatsapp_inbound_events,
+            second={0, 30},
+            run_at_startup=True,
+            unique=True,
+        ),
+        cron(
+            recover_pending_whatsapp_outbound_messages,
             second={0, 30},
             run_at_startup=True,
             unique=True,

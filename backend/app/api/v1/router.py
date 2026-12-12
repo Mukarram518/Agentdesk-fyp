@@ -9,6 +9,7 @@ from app.api.v1.agents import router as agents_router
 from app.api.v1.appointments import router as appointments_router
 from app.api.v1.integrations import router as integrations_router
 from app.api.v1.leads import router as leads_router
+from app.api.v1.webhooks import router as webhooks_router
 from app.api.routes.chat import router as chat_router
 from app.api.routes.internal_widget import router as internal_widget_router
 
@@ -37,6 +38,9 @@ api_v1_router.include_router(appointments_router, prefix="/appointments", tags=[
 
 # Mount Integrations routes under v1 (/api/v1/integrations)
 api_v1_router.include_router(integrations_router, prefix="/integrations", tags=["Integrations"])
+
+# Mount Webhook routes under v1 (/api/v1/webhooks)
+api_v1_router.include_router(webhooks_router, prefix="/webhooks", tags=["Webhooks"])
 
 # Mount web chat routes under v1 (/api/v1/chat)
 api_v1_router.include_router(chat_router, prefix="/chat", tags=["Chat"])
