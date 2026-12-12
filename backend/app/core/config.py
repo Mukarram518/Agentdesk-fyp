@@ -174,6 +174,9 @@ class Settings(BaseSettings):
     WHATSAPP_INTEGRATION_MUTATION_RATE_LIMIT_USER: int = Field(default=10, gt=0)
     WHATSAPP_INTEGRATION_MUTATION_RATE_LIMIT_BUSINESS: int = Field(default=20, gt=0)
     WHATSAPP_INTEGRATION_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
+    VOICE_SESSION_RATE_LIMIT_USER: int = Field(default=10, gt=0)
+    VOICE_SESSION_RATE_LIMIT_BUSINESS: int = Field(default=30, gt=0)
+    VOICE_SESSION_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
     TRUSTED_PROXY_IPS: Union[List[str], str] = []  # Explicit proxy IPs/CIDRs allowed to supply X-Forwarded-For
 
     @field_validator("TRUSTED_PROXY_IPS", mode="before")
@@ -241,6 +244,28 @@ class Settings(BaseSettings):
     WHATSAPP_VERIFY_TOKEN: Union[SecretStr, None] = None
     WHATSAPP_API_VERSION: str = "v27.0"
     WHATSAPP_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0, le=60.0)
+
+    # Voice Agent STT/TTS & WebSocket Simulator Configuration (Phase 12 Stage 1)
+    STT_PROVIDER: str = "mock"
+    DEEPGRAM_API_KEY: Union[SecretStr, None] = None
+    DEEPGRAM_MODEL: str = "nova-2"
+    DEEPGRAM_BASE_URL: str = "https://api.deepgram.com"
+    DEEPGRAM_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0, le=60.0)
+
+    TTS_PROVIDER: str = "mock"
+    ELEVENLABS_API_KEY: Union[SecretStr, None] = None
+    ELEVENLABS_MODEL_ID: str = "eleven_multilingual_v2"
+    ELEVENLABS_DEFAULT_VOICE_ID: str = "21m00Tcm4TlvDq8ikWAM"
+    ELEVENLABS_BASE_URL: str = "https://api.elevenlabs.io"
+    ELEVENLABS_TIMEOUT_SECONDS: float = Field(default=15.0, gt=0.0, le=60.0)
+
+    VOICE_WS_TOKEN_SECRET: Union[SecretStr, None] = None
+    VOICE_WS_TOKEN_EXPIRE_SECONDS: int = Field(default=120, gt=0, le=900)
+    VOICE_WS_MAX_DURATION_SECONDS: int = Field(default=600, gt=0, le=3600)
+    VOICE_WS_IDLE_TIMEOUT_SECONDS: int = Field(default=60, gt=0, le=600)
+    VOICE_WS_MAX_MESSAGE_BYTES: int = Field(default=65536, gt=0, le=1048576)
+    VOICE_WS_MAX_AUDIO_BYTES_PER_SESSION: int = Field(default=10_485_760, gt=0)
+    VOICE_WS_MAX_CONCURRENT_SESSIONS_PER_BUSINESS: int = Field(default=5, gt=0, le=100)
 
     @field_validator("ENCRYPTION_KEY", mode="before")
     @classmethod
@@ -322,6 +347,49 @@ class Settings(BaseSettings):
         if not re.fullmatch(r"v\d+\.\d+", cleaned):
             raise ValueError("WHATSAPP_API_VERSION must be in format 'v<major>.<minor>' (e.g. 'v27.0')")
         return cleaned
+
+    @field_validator("STT_PROVIDER", mode="before")
+    @classmethod
+    def validate_stt_provider(cls, v: str) -> str:
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("STT_PROVIDER must be 'mock' or 'deepgram'")
+        normalized = v.strip().lower()
+        if normalized not in ("mock", "deepgram"):
+            raise ValueError("STT_PROVIDER must be 'mock' or 'deepgram'")
+        return normalized
+
+    @field_validator("TTS_PROVIDER", mode="before")
+    @classmethod
+    def validate_tts_provider(cls, v: str) -> str:
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("TTS_PROVIDER must be 'mock' or 'elevenlabs'")
+        normalized = v.strip().lower()
+        if normalized not in ("mock", "elevenlabs"):
+            raise ValueError("TTS_PROVIDER must be 'mock' or 'elevenlabs'")
+        return normalized
+
+    @field_validator("DEEPGRAM_API_KEY", "ELEVENLABS_API_KEY", "VOICE_WS_TOKEN_SECRET", mode="before")
+    @classmethod
+    def validate_optional_voice_secrets(
+        cls, v: Union[str, SecretStr, None]
+    ) -> Union[SecretStr, None]:
+        if v is None:
+            return None
+        raw = v.get_secret_value() if isinstance(v, SecretStr) else str(v)
+        cleaned = raw.strip()
+        if not cleaned:
+            return None
+        return v if isinstance(v, SecretStr) else SecretStr(cleaned)
+
+    @field_validator("ELEVENLABS_DEFAULT_VOICE_ID", mode="before")
+    @classmethod
+    def validate_default_voice_id(cls, v: str) -> str:
+        from app.core.voice_security import normalize_and_validate_voice_id
+
+        normalized = normalize_and_validate_voice_id(v)
+        if not normalized:
+            raise ValueError("ELEVENLABS_DEFAULT_VOICE_ID cannot be empty.")
+        return normalized
 
 
 @lru_cache()

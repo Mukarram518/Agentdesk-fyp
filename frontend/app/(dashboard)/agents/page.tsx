@@ -338,11 +338,18 @@ export function AgentConfigEditor({
               Enable or disable specialized AI agents individually according to your business needs.
             </p>
           </div>
-          <Link href="/settings">
-            <Button type="button" variant="outline" size="sm">
-              WhatsApp Integration Settings
-            </Button>
-          </Link>
+          <div className="flex items-center gap-2 flex-wrap">
+            <Link href="/voice">
+              <Button type="button" variant="outline" size="sm">
+                Launch Voice Simulator
+              </Button>
+            </Link>
+            <Link href="/settings">
+              <Button type="button" variant="outline" size="sm">
+                WhatsApp Integration Settings
+              </Button>
+            </Link>
+          </div>
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-3 gap-5">

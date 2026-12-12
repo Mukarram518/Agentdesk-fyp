@@ -60,7 +60,7 @@ export default function LoginPage() {
   };
 
   const handleGoogleLogin = () => {
-    window.location.href = `${apiClient.baseUrl}/api/v1/auth/google`;
+    window.location.href = new URL(`${apiClient.baseUrl}/api/v1/auth/google`).toString();
   };
 
   if (authLoading) {

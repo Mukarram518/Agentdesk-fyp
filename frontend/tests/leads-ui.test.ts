@@ -27,7 +27,7 @@ import {
   resolveSidebarActiveItem,
   SidebarNav,
 } from "../components/layout/Sidebar";
-import type { Lead, LeadFilters, LeadListResponse } from "../types/leads";
+import type { Lead, LeadListResponse } from "../types/leads";
 
 describe("Frontend Lead Inbox UI & Sidebar Integration (Phase 8.5 Step 6)", () => {
   const originalFetch = globalThis.fetch;

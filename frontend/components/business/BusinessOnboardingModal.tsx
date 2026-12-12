@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useBusiness } from "@/lib/business/BusinessContext";
 import {
   generateSlug,
@@ -35,34 +35,39 @@ export function BusinessOnboardingModal({
   // Suggested slug dynamically derived from business name
   const suggestedSlug = generateSlug(name);
 
-  const resetForm = () => {
+  const resetForm = useCallback(() => {
     setName("");
     setCustomSlug("");
     setNameError(null);
     setSlugError(null);
     setSubmitError(null);
     setIsSubmitting(false);
-  };
+  }, []);
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     if (isSubmitting) return;
     resetForm();
     onClose();
-  };
+  }, [isSubmitting, onClose, resetForm]);
+
+  const handleCloseRef = useRef(handleClose);
+  useEffect(() => {
+    handleCloseRef.current = handleClose;
+  }, [handleClose]);
 
   // Keyboard shortcut: Escape to close when not submitting
   useEffect(() => {
     if (!isOpen) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !isSubmitting) {
-        handleClose();
+      if (e.key === "Escape") {
+        handleCloseRef.current();
       }
     };
 
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
-  }, [isOpen, isSubmitting]);
+  }, [isOpen]);
 
   // Focus business name input when modal opens
   useEffect(() => {

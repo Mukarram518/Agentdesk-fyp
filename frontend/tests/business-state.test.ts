@@ -112,7 +112,6 @@ describe("Frontend Business State Store", () => {
   });
 
   test("business creation refreshes state and updates current business", async () => {
-    const initialList: BusinessResponse[] = [];
     const newBiz: BusinessResponse = {
       id: "biz-new",
       name: "Created Clinic",

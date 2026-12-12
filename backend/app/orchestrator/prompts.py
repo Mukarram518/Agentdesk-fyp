@@ -39,6 +39,11 @@ SECURITY_GUARDRAILS = """CRITICAL SECURITY AND UNTRUSTED DATA GUARDRAILS:
 6. If the required information is not available in the provided context, state clearly and politely that the information is currently not available. Do NOT claim or promise to forward, save, record, or send customer contact details unless automated lead capture is enabled and confirmed by a backend tool.
 7. NEVER confirm or claim that an appointment has been booked, an order placed, or customer details/leads have been saved, forwarded, recorded, or notified to the business unless explicitly confirmed by a successful backend tool result."""
 
+VOICE_CHANNEL_OUTPUT_DIRECTIVES = """VOICE CHANNEL SPOKEN OUTPUT DIRECTIVES:
+1. SPOKEN CONCISENESS RULE: Voice responses MUST be concise, clear, and direct (typically 1 to 3 spoken sentences).
+2. STRICT NO-MARKDOWN RULE: NEVER output markdown formatting. Do NOT use asterisks (** or *), hash headers (#), bullet points (- or *), numbered lists, tables, raw URLs, or code blocks because your response will be spoken aloud by a text-to-speech engine.
+3. Use natural spoken transitions and clear punctuation (periods and commas) suitable for speech synthesis."""
+
 
 def get_language_instruction(language: LanguageCode) -> str:
     """Returns targeted language and phrasing instructions."""
@@ -46,6 +51,7 @@ def get_language_instruction(language: LanguageCode) -> str:
         return (
             "LANGUAGE INSTRUCTION: The customer is communicating in Urdu. "
             "You MUST respond in natural, polite Urdu using proper Urdu script (اردو رسم الخط). "
+            "Preserve exact English technical terms, product/book titles, subjects, or numbers naturally when appropriate rather than translating proper names awkwardly. "
             "Ensure grammatical accuracy and respectful professional tone (using 'آپ', 'جناب', 'شکریہ')."
         )
     elif language == LanguageCode.MIXED:
@@ -361,6 +367,15 @@ def build_system_prompt(
             "",
             "SPECIALIZED AGENT OPERATIONAL DIRECTIVES:",
             agent_instructions.strip(),
+        ])
+
+    if (
+        channel == ChannelType.VOICE
+        and "STRICT NO-MARKDOWN RULE" not in (agent_instructions or "")
+    ):
+        parts.extend([
+            "",
+            VOICE_CHANNEL_OUTPUT_DIRECTIVES,
         ])
 
     parts.extend([

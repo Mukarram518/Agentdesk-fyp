@@ -6,6 +6,7 @@ from typing import AsyncGenerator
 from fastapi import FastAPI
 from app.api.health import router as health_router
 from app.api.v1.router import api_v1_router
+from app.api.v1.voice import ws_router as voice_ws_router
 from app.core.config import get_settings
 from app.core.cors import RouteScopedCORSMiddleware
 from app.core.database import close_database
@@ -74,6 +75,9 @@ app.include_router(health_router)
 
 # Versioned API routes (/api/v1/...)
 app.include_router(api_v1_router, prefix=settings.API_V1_PREFIX)
+
+# Voice WebSocket gateway (/ws/v1/voice)
+app.include_router(voice_ws_router)
 
 
 

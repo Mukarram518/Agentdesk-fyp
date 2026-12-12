@@ -94,14 +94,9 @@ class AgentConfigUpdate(BaseModel):
     @field_validator("voice_id")
     @classmethod
     def validate_voice_id(cls, v: Optional[str]) -> Optional[str]:
-        if v is None:
-            return None
-        cleaned = v.strip()
-        if not cleaned:
-            return None
-        if len(cleaned) > 100:
-            raise ValueError("Voice ID cannot exceed 100 characters.")
-        return cleaned
+        from app.core.voice_security import normalize_and_validate_voice_id
+
+        return normalize_and_validate_voice_id(v)
 
     @field_validator("language_priority")
     @classmethod

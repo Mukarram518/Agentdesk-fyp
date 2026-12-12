@@ -10,6 +10,7 @@ export * from "./knowledge";
 export * from "./leads";
 export * from "./appointments";
 export * from "./google-calendar";
+export * from "./voice";
 export * from "./whatsapp";
 
 export interface SystemHealth {

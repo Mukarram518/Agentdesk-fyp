@@ -723,3 +723,41 @@ async def enforce_whatsapp_integration_rate_limit(
         config_error_detail="WhatsApp integration rate-limit configuration is invalid.",
         redis_client=redis_client,
     )
+
+
+async def enforce_voice_session_rate_limit(
+    user_id: uuid.UUID,
+    business_id: uuid.UUID,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis rate limits on voice session creation & WebSocket initiation."""
+    if not isinstance(user_id, uuid.UUID) or not isinstance(business_id, uuid.UUID):
+        logger.error("Invalid identity supplied to voice session rate limiter.")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Voice session rate-limit identity is invalid.",
+        )
+
+    current_settings = get_settings()
+    window = current_settings.VOICE_SESSION_RATE_LIMIT_WINDOW_SECONDS
+
+    rules: List[Tuple[str, int, int]] = [
+        (
+            f"rate_limit:voice_session:user:{user_id}",
+            current_settings.VOICE_SESSION_RATE_LIMIT_USER,
+            window,
+        ),
+        (
+            f"rate_limit:voice_session:biz:{business_id}",
+            current_settings.VOICE_SESSION_RATE_LIMIT_BUSINESS,
+            window,
+        ),
+    ]
+
+    await _enforce_atomic_redis_limits(
+        rules=rules,
+        rate_limit_detail="Too many voice session requests. Please try again later.",
+        unavailable_detail="Voice service temporarily unavailable. Please retry shortly.",
+        config_error_detail="Voice session rate-limit configuration is invalid.",
+        redis_client=redis_client,
+    )

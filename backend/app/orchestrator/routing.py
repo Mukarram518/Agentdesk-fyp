@@ -253,29 +253,32 @@ def select_agent(
 ) -> AgentType:
     """Selects the active agent based on intent, channel, and agent configuration.
 
-    Rules:
-    - If channel is VOICE and voice_enabled is True: AgentType.VOICE
-    - If intent is APPOINTMENT: AgentType.BOOKING
+    Rules (Phase 12 Option A):
+    - If intent is APPOINTMENT: AgentType.BOOKING (available across web, WhatsApp, and voice).
     - If intent is LEAD:
         - If lead_enabled is True: AgentType.LEAD
-        - If lead_enabled is False: AgentType.CHAT (fallback to chat)
-    - If intent is FAQ, GENERAL, or UNKNOWN: AgentType.CHAT
+        - If lead_enabled is False and channel is VOICE with voice_enabled: AgentType.VOICE
+        - Otherwise: AgentType.CHAT
+    - If channel is VOICE and voice_enabled is True (FAQ, GENERAL, UNKNOWN): AgentType.VOICE
+    - Otherwise (FAQ, GENERAL, UNKNOWN): AgentType.CHAT
     """
     config = agent_config or AgentConfig()
 
-    # Rule 1: Voice Channel handling
-    if channel == ChannelType.VOICE and config.voice_enabled:
-        return AgentType.VOICE
-
-    # Rule 2: Appointment Intent
+    # Rule 1: Appointment Intent
     if intent == IntentType.APPOINTMENT:
         return AgentType.BOOKING
 
-    # Rule 3: Lead Intent (respects lead_enabled configuration)
+    # Rule 2: Lead Intent (respects lead_enabled configuration)
     if intent == IntentType.LEAD:
         if config.lead_enabled:
             return AgentType.LEAD
+        if channel == ChannelType.VOICE and config.voice_enabled:
+            return AgentType.VOICE
         return AgentType.CHAT
+
+    # Rule 3: Voice Channel handling for FAQ, General conversation, and Unknown fallback
+    if channel == ChannelType.VOICE and config.voice_enabled:
+        return AgentType.VOICE
 
     # Rule 4: FAQ, General conversation, and Unknown fallback
     return AgentType.CHAT

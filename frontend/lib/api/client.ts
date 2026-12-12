@@ -63,6 +63,10 @@ import type {
   WhatsAppDisconnectResponse,
   WhatsAppIntegrationStatus,
 } from "@/types/whatsapp";
+import type {
+  VoiceSessionCreateRequest,
+  VoiceSessionCreateResponse,
+} from "@/types/voice";
 import {
   ApiHttpError,
   ApiNetworkError,
@@ -783,6 +787,19 @@ export class ApiClient {
     return this.post<WhatsAppDisconnectResponse>(
       "/api/v1/integrations/whatsapp/disconnect",
       {}
+    );
+  }
+
+  // =====================================================================
+  // Voice Simulator Session Endpoints (Phase 12 Stage 4)
+  // =====================================================================
+
+  async createVoiceSession(
+    payload?: VoiceSessionCreateRequest
+  ): Promise<VoiceSessionCreateResponse> {
+    return this.post<VoiceSessionCreateResponse>(
+      "/api/v1/voice/session",
+      payload?.language ? { language: payload.language } : {}
     );
   }
 }

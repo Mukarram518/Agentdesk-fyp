@@ -85,6 +85,21 @@ class BusinessRepository:
         result = await db.execute(stmt)
         return result.scalar_one_or_none()
 
+    async def get_membership(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        user_id: uuid.UUID,
+    ) -> Optional[BusinessMember]:
+        """Fetches the membership link between a business and user if present."""
+        stmt = select(BusinessMember).where(
+            BusinessMember.business_id == business_id,
+            BusinessMember.user_id == user_id,
+        )
+        result = await db.execute(stmt)
+        return result.scalar_one_or_none()
+
     async def get_by_slug(
         self,
         db: AsyncSession,

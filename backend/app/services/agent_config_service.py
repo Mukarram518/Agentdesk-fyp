@@ -142,14 +142,16 @@ class AgentConfigService:
                 )
             updates["greeting"] = greeting_val if greeting_val else None
 
-        if "voice_id" in updates and updates["voice_id"] is not None:
-            voice_val = str(updates["voice_id"]).strip()
-            if len(voice_val) > 100:
+        if "voice_id" in updates:
+            from app.core.voice_security import normalize_and_validate_voice_id
+
+            try:
+                updates["voice_id"] = normalize_and_validate_voice_id(updates["voice_id"])
+            except ValueError as exc:
                 raise HTTPException(
                     status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail="voice_id cannot exceed 100 characters.",
-                )
-            updates["voice_id"] = voice_val if voice_val else None
+                    detail=str(exc),
+                ) from exc
 
         # 4. Delegate to repository
         updated_config = await self.agent_config_repo.update(

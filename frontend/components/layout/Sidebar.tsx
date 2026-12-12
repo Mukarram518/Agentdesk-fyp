@@ -12,6 +12,7 @@ import {
   AgentsIcon,
   AnalyticsIcon,
   SettingsIcon,
+  MicIcon,
   CloseIcon,
   ChevronDownIcon,
 } from "@/components/ui/icons";
@@ -34,6 +35,7 @@ export const navItems = [
   { id: "appointments", label: "Appointments", href: "/appointments" as const, icon: AppointmentsIcon },
   { id: "knowledge", label: "Knowledge Base", href: "/knowledge" as const, icon: KnowledgeIcon },
   { id: "agents", label: "AI Agents", href: "/agents" as const, icon: AgentsIcon },
+  { id: "voice", label: "Voice Simulator", href: "/voice" as const, icon: MicIcon },
   { id: "analytics", label: "Analytics", href: undefined, icon: AnalyticsIcon },
   { id: "settings", label: "Settings", href: "/settings" as const, icon: SettingsIcon },
 ];
@@ -54,6 +56,7 @@ export function resolveSidebarActiveItem(
     if (pathname === "/appointments" || pathname.startsWith("/appointments/")) return "appointments";
     if (pathname === "/knowledge" || pathname.startsWith("/knowledge/")) return "knowledge";
     if (pathname === "/agents" || pathname.startsWith("/agents/")) return "agents";
+    if (pathname === "/voice" || pathname.startsWith("/voice/")) return "voice";
     if (pathname === "/settings" || pathname.startsWith("/settings/")) return "settings";
     if (pathname === "/") return activeItem || "dashboard";
   }
