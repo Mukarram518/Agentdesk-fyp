@@ -75,12 +75,12 @@ class BusinessService:
         cleaned_name = name.strip() if name else ""
         if not cleaned_name:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Business name cannot be empty.",
             )
         if len(cleaned_name) < 2 or len(cleaned_name) > 255:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Business name must be between 2 and 255 characters.",
             )
 
@@ -92,12 +92,12 @@ class BusinessService:
 
         if not cleaned_slug or len(cleaned_slug) < 2:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Business name must contain at least 2 alphanumeric characters to produce a valid slug.",
             )
         if len(cleaned_slug) > 100:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Business slug cannot exceed 100 characters.",
             )
 
@@ -213,7 +213,7 @@ class BusinessService:
         """Retrieves active business widget identity and origin settings for an authorized business."""
         if not business_id or not isinstance(business_id, uuid.UUID):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Valid business_id is required.",
             )
 
@@ -238,7 +238,7 @@ class BusinessService:
         """Validates, normalizes, and persists allowed_origins for an authorized business."""
         if not business_id or not isinstance(business_id, uuid.UUID):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Valid business_id is required.",
             )
 
@@ -246,7 +246,7 @@ class BusinessService:
             normalized_origins = validate_allowed_origins(allowed_origins)
         except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(exc),
             ) from exc
 
@@ -276,7 +276,7 @@ class BusinessService:
         """Transactionally rotates public_widget_id and increments widget_token_version."""
         if not business_id or not isinstance(business_id, uuid.UUID):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Valid business_id is required.",
             )
 
@@ -321,7 +321,7 @@ class BusinessService:
         """Retrieves active business booking configuration (timezone, operating hours, duration)."""
         if not business_id or not isinstance(business_id, uuid.UUID):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Valid business_id is required.",
             )
 
@@ -349,7 +349,7 @@ class BusinessService:
         """Validates and updates booking timezone, operating hours, and default duration for a business."""
         if not business_id or not isinstance(business_id, uuid.UUID):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Valid business_id is required.",
             )
 
@@ -359,7 +359,7 @@ class BusinessService:
             and default_appointment_duration_minutes is None
         ):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="At least one booking setting must be provided.",
             )
 
@@ -382,7 +382,7 @@ class BusinessService:
             clean_duration = default_appointment_duration_minutes
         except ValueError as exc:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=str(exc),
             ) from exc
 

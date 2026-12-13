@@ -60,3 +60,43 @@ async def test_health_endpoint_full(async_client: AsyncClient):
     assert data["redis"] is not None
     assert data["redis"]["status"] == "healthy"
 
+
+@pytest.mark.asyncio
+async def test_health_endpoint_full_sanitizes_infrastructure_errors(
+    async_client: AsyncClient,
+    monkeypatch,
+):
+    """Verify /health?full=true never leaks internal connection strings or raw errors."""
+    import app.api.health as health_module
+    import app.core.database as db_core
+    import app.core.redis as redis_core
+
+    class _FailingEngine:
+        def connect(self):
+            raise RuntimeError("postgresql://secret:pass@db.internal:5434/agentdesk failed")
+
+    class _FailingRedisClient:
+        async def ping(self):
+            raise ConnectionError("redis://:secret@redis.internal:6379/0 refused")
+
+    monkeypatch.setattr(db_core, "engine", _FailingEngine())
+    monkeypatch.setattr(redis_core, "get_redis_client", lambda: _FailingRedisClient())
+
+    response = await async_client.get("/health?full=true")
+    assert response.status_code == 200
+    data = response.json()
+    assert data["database"] == {
+        "status": "unhealthy",
+        "error": "Database service unavailable.",
+    }
+    assert data["redis"] == {
+        "status": "unhealthy",
+        "error": "Redis service unavailable.",
+    }
+    raw_body = response.text.lower()
+    assert "secret" not in raw_body
+    assert "5434" not in raw_body
+    assert "6379" not in raw_body
+    assert "internal" not in raw_body
+    assert health_module is not None
+

@@ -13,6 +13,7 @@ Verifies:
 10. Zero database mutations or conversation persistence.
 """
 
+from typing import Optional
 from unittest.mock import AsyncMock, MagicMock
 import uuid
 import pytest
@@ -27,7 +28,6 @@ from app.agents import (
     VoiceAgent,
     AgentRegistry,
     default_agent_registry,
-    get_agent,
 )
 from app.orchestrator import (
     AIOrchestrator,
@@ -54,13 +54,9 @@ from app.tools import (
     ToolRegistry,
     ToolResult,
     create_tool_registry,
-    default_tool_registry,
 )
 from app.providers.llm import (
-    ChatMessage,
-    LLMAuthenticationError,
     LLMProviderError,
-    LLMRateLimitError,
     LLMResponse,
     LLMTimeoutError,
     MessageRole,

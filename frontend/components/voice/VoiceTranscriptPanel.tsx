@@ -22,7 +22,7 @@ export function VoiceTranscriptPanel({
             Live Voice Conversation Transcript
           </h2>
           <p className="text-xs text-secondary-text">
-            Persisted automatically in PostgreSQL with RTL Urdu and LTR English rendering.
+            Saved automatically to conversation history with Urdu RTL and English LTR support.
           </p>
         </div>
         <Badge variant="outline" className="text-[10px]">

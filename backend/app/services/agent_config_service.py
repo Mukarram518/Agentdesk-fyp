@@ -6,11 +6,7 @@ from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.logging import logger
-from app.models.agent_config import (
-    AgentConfig,
-    DEFAULT_LANGUAGE_PRIORITY,
-    DEFAULT_TONE,
-)
+from app.models.agent_config import AgentConfig
 from app.repositories.agent_config import (
     AgentConfigRepository,
     agent_config_repository,
@@ -46,7 +42,7 @@ class AgentConfigService:
         """
         if not business_id or not isinstance(business_id, uuid.UUID):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Valid business_id is required.",
             )
 
@@ -70,7 +66,7 @@ class AgentConfigService:
         """
         if not business_id or not isinstance(business_id, uuid.UUID):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Valid business_id is required.",
             )
         return await self.agent_config_repo.get_by_business_id(db, business_id)
@@ -92,7 +88,7 @@ class AgentConfigService:
         """
         if not business_id or not isinstance(business_id, uuid.UUID):
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail="Valid business_id is required.",
             )
 
@@ -109,7 +105,7 @@ class AgentConfigService:
             tone_val = str(updates["tone"]).strip().lower()
             if tone_val not in VALID_TONES:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=f"Invalid tone '{updates['tone']}'. Allowed tones: {', '.join(sorted(VALID_TONES))}.",
                 )
             updates["tone"] = tone_val
@@ -118,7 +114,7 @@ class AgentConfigService:
             langs = updates["language_priority"]
             if not isinstance(langs, (list, tuple)) or len(langs) == 0:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="language_priority must be a non-empty list of supported language codes.",
                 )
             cleaned_langs = []
@@ -126,7 +122,7 @@ class AgentConfigService:
                 cleaned_code = str(lang).strip().lower()
                 if cleaned_code not in SUPPORTED_LANGUAGES:
                     raise HTTPException(
-                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                         detail=f"Unsupported language code '{lang}'. Supported: {', '.join(sorted(SUPPORTED_LANGUAGES))}.",
                     )
                 if cleaned_code not in cleaned_langs:
@@ -137,7 +133,7 @@ class AgentConfigService:
             greeting_val = str(updates["greeting"]).strip()
             if len(greeting_val) > 1000:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail="greeting cannot exceed 1000 characters.",
                 )
             updates["greeting"] = greeting_val if greeting_val else None
@@ -149,7 +145,7 @@ class AgentConfigService:
                 updates["voice_id"] = normalize_and_validate_voice_id(updates["voice_id"])
             except ValueError as exc:
                 raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                     detail=str(exc),
                 ) from exc
 

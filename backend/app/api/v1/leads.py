@@ -55,7 +55,7 @@ def _build_filter_params(
         )
     except (ValidationError, ValueError) as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invalid lead query filter or sorting parameters.",
         ) from exc
 
@@ -174,7 +174,7 @@ async def list_leads(
         raise
     except (LeadValidationError, ValidationError, ValueError) as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invalid lead filter parameters.",
         ) from exc
     except Exception as exc:
@@ -252,7 +252,7 @@ async def get_lead(
         ) from exc
     except (LeadValidationError, ValueError) as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invalid lead identifier.",
         ) from exc
     except Exception as exc:
@@ -294,7 +294,7 @@ async def update_lead_status(
         ) from exc
     except (LeadValidationError, ValidationError, ValueError) as exc:
         raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="Invalid lead status update request.",
         ) from exc
     except Exception as exc:

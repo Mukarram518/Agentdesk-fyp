@@ -1,6 +1,5 @@
 """Authentication service coordinating registration, login, session lifecycle, and Google OAuth."""
 
-import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Optional, Tuple, Dict, Any
 from urllib.parse import urlencode
@@ -48,7 +47,7 @@ class AuthService:
         strength_error = validate_password_strength(password)
         if strength_error:
             raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
                 detail=strength_error,
             )
 

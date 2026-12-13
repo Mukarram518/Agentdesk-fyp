@@ -1,0 +1,8 @@
+[tool.ruff]
+target-version = "py313"
+line-length = 100
+extend-exclude = [".venv", "alembic/versions", "storage"]
+
+[tool.ruff.lint]
+# Core correctness and pyflakes defaults; avoids enforcing E501 across existing prompt/test strings.
+select = ["E4", "E7", "E9", "F"]

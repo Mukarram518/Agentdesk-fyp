@@ -27,6 +27,7 @@ export function AppShell({
     appointments: "Appointments",
     knowledge: "Knowledge Base",
     agents: "AI Agents",
+    voice: "Voice Simulator",
     analytics: "Analytics",
     settings: "Settings",
   };

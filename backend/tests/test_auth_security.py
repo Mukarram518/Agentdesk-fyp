@@ -13,9 +13,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 from app.core.config import get_settings
 from app.core.database import async_session_factory
-from app.core.rate_limit import reset_rate_limits
 from app.core.security import hash_session_token, dummy_verify_password
-from app.models.user import User
 from app.models.session import UserSession
 from app.services.auth_service import auth_service
 
@@ -97,9 +95,9 @@ async def test_google_oauth_endpoint_and_state_cookie(async_client: AsyncClient,
 @pytest.mark.asyncio
 async def test_google_callback_rejects_invalid_state(async_client: AsyncClient):
     """Verifies callback rejects invalid or missing OAuth state with HTTP 400."""
+    async_client.cookies.set("oauth_state", "legitimate_state")
     res = await async_client.get(
         "/api/v1/auth/google/callback?code=mock_code&state=forged_state",
-        cookies={"oauth_state": "legitimate_state"},
     )
     assert res.status_code == 400
     assert "state" in res.json()["detail"].lower()

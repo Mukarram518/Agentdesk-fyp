@@ -117,9 +117,11 @@ export default function DashboardPage() {
                 Preview Chat
               </Button>
             )}
-            <Button variant="secondary" size="sm" className="text-xs">
-              Workspace Settings
-            </Button>
+            <Link href="/settings">
+              <Button variant="secondary" size="sm" className="text-xs">
+                Workspace Settings
+              </Button>
+            </Link>
           </div>
         </section>
 

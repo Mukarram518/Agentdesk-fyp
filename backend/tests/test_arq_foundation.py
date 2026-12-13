@@ -13,7 +13,6 @@ Verifies:
 from unittest.mock import AsyncMock, patch
 import pytest
 from arq.connections import ArqRedis, RedisSettings
-from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.core.arq import close_arq_pool, create_arq_pool, get_arq_redis_settings
@@ -51,7 +50,7 @@ async def test_create_and_close_arq_pool_with_mock():
         mock_create.assert_awaited_once()
 
     await close_arq_pool(mock_pool)
-    mock_pool.close.assert_awaited_once()
+    mock_pool.aclose.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -60,11 +59,11 @@ async def test_close_arq_pool_handles_none_and_exceptions():
     # Should not raise for None
     await close_arq_pool(None)
 
-    # Should catch and suppress exceptions from pool.close()
+    # Should catch and suppress exceptions from pool.aclose()
     failing_pool = AsyncMock(spec=ArqRedis)
-    failing_pool.close.side_effect = RuntimeError("Connection already closed")
+    failing_pool.aclose.side_effect = RuntimeError("Connection already closed")
     await close_arq_pool(failing_pool)
-    failing_pool.close.assert_awaited_once()
+    failing_pool.aclose.assert_awaited_once()
 
 
 def test_worker_settings_defaults():

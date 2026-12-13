@@ -30,7 +30,7 @@ async def close_arq_pool(pool: Optional[ArqRedis]) -> None:
     """Gracefully closes the ARQ Redis connection pool if initialized."""
     if pool is not None:
         try:
-            await pool.close()
+            await pool.aclose()
         except Exception as exc:
-            logger.warning(f"Error closing ARQ Redis pool: {exc}")
+            logger.warning("Error closing ARQ Redis pool error_type=%s", type(exc).__name__)
 

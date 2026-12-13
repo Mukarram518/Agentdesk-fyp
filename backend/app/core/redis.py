@@ -1,7 +1,7 @@
 """AgentDesk Redis Connection and Client Utilities."""
 
 import asyncio
-from typing import Dict, Any, Optional
+from typing import Dict, Any
 import redis.asyncio as aioredis
 from app.core.config import get_settings
 from app.core.logging import logger
@@ -39,15 +39,15 @@ async def check_redis_health() -> Dict[str, Any]:
             return {"status": "healthy"}
         return {"status": "unhealthy", "error": "Ping failed"}
     except Exception as e:
-        logger.warning(f"Redis health check failed: {e}")
-        return {"status": "unhealthy", "error": str(e)}
+        logger.warning("Redis health check failed error_type=%s", type(e).__name__)
+        return {"status": "unhealthy", "error": "Redis service unavailable."}
 
 
 async def close_redis() -> None:
     """Closes all Redis client connections."""
     for client in list(_redis_clients.values()):
         try:
-            await client.close()
+            await client.aclose()
         except Exception:
             pass
     _redis_clients.clear()

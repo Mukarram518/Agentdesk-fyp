@@ -119,10 +119,10 @@ async def check_database_health() -> Dict[str, Any]:
                 "pgvector": "not_installed",
             }
     except Exception as e:
-        logger.warning(f"Database health check failed: {e}")
+        logger.warning("Database health check failed error_type=%s", type(e).__name__)
         return {
             "status": "unhealthy",
-            "error": str(e),
+            "error": "Database service unavailable.",
         }
 
 

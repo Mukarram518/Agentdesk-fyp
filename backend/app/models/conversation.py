@@ -1,6 +1,6 @@
 """Conversation domain model for customer interaction threads."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 import enum
 from typing import List, Optional, TYPE_CHECKING
 import uuid
@@ -26,6 +26,11 @@ if TYPE_CHECKING:
     from app.models.message import Message
     from app.models.lead import Lead
     from app.models.appointment import Appointment
+
+
+def _utc_now() -> datetime:
+    """Return a timezone-aware UTC timestamp for SQLAlchemy defaults."""
+    return datetime.now(timezone.utc)
 
 
 class ConversationChannel(str, enum.Enum):
@@ -90,7 +95,7 @@ class Conversation(Base):
     )
     started_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        default=datetime.utcnow,
+        default=_utc_now,
         server_default=func.now(),
         nullable=False,
     )
@@ -113,13 +118,13 @@ class Conversation(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        default=datetime.utcnow,
+        default=_utc_now,
         server_default=func.now(),
         nullable=False,
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        default=datetime.utcnow,
+        default=_utc_now,
         server_default=func.now(),
         onupdate=func.now(),
         nullable=False,

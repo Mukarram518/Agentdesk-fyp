@@ -193,10 +193,8 @@ async def test_current_user_endpoint_with_valid_session(async_client: AsyncClien
     session_token = login_res.cookies[settings.SESSION_COOKIE_NAME]
 
     # Make request with cookie
-    me_res = await async_client.get(
-        "/api/v1/auth/me",
-        cookies={settings.SESSION_COOKIE_NAME: session_token},
-    )
+    async_client.cookies.set(settings.SESSION_COOKIE_NAME, session_token)
+    me_res = await async_client.get("/api/v1/auth/me")
     assert me_res.status_code == 200
     me_data = me_res.json()
     assert me_data["email"] == unique_email
@@ -229,18 +227,14 @@ async def test_successful_logout(async_client: AsyncClient):
     session_token = login_res.cookies[settings.SESSION_COOKIE_NAME]
 
     # Logout
-    logout_res = await async_client.post(
-        "/api/v1/auth/logout",
-        cookies={settings.SESSION_COOKIE_NAME: session_token},
-    )
+    async_client.cookies.set(settings.SESSION_COOKIE_NAME, session_token)
+    logout_res = await async_client.post("/api/v1/auth/logout")
     assert logout_res.status_code == 200
     assert logout_res.json()["success"] is True
 
     # Subsequent request using the revoked token should fail with 401
-    me_res = await async_client.get(
-        "/api/v1/auth/me",
-        cookies={settings.SESSION_COOKIE_NAME: session_token},
-    )
+    async_client.cookies.set(settings.SESSION_COOKIE_NAME, session_token)
+    me_res = await async_client.get("/api/v1/auth/me")
     assert me_res.status_code == 401
 
 
@@ -271,10 +265,8 @@ async def test_rejected_use_of_expired_session(async_client: AsyncClient):
         await session.commit()
 
     # Attempt access with expired session
-    res = await async_client.get(
-        "/api/v1/auth/me",
-        cookies={settings.SESSION_COOKIE_NAME: session_token},
-    )
+    async_client.cookies.set(settings.SESSION_COOKIE_NAME, session_token)
+    res = await async_client.get("/api/v1/auth/me")
     assert res.status_code == 401
 
 

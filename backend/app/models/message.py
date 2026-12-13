@@ -1,6 +1,6 @@
 """Message domain model representing individual conversation turns."""
 
-from datetime import datetime
+from datetime import datetime, timezone
 import enum
 from typing import Optional, TYPE_CHECKING
 import uuid
@@ -23,6 +23,11 @@ from app.models import Base
 
 if TYPE_CHECKING:
     from app.models.conversation import Conversation
+
+
+def _utc_now() -> datetime:
+    """Return a timezone-aware UTC timestamp for SQLAlchemy defaults."""
+    return datetime.now(timezone.utc)
 
 
 class MessageRole(str, enum.Enum):
@@ -116,7 +121,7 @@ class Message(Base):
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
-        default=datetime.utcnow,
+        default=_utc_now,
         server_default=func.now(),
         nullable=False,
     )
