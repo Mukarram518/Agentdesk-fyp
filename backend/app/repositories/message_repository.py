@@ -228,6 +228,41 @@ class MessageRepository:
         result = await db.execute(stmt)
         return list(result.scalars().all())
 
+    async def list_conversation_messages_paginated(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        conversation_id: uuid.UUID,
+        limit: int = 50,
+        offset: int = 0,
+    ) -> Tuple[List[Message], int]:
+        """Retrieves paginated chronological messages strictly scoped to `business_id` and `conversation_id`."""
+        if not business_id or not isinstance(business_id, uuid.UUID):
+            raise ValueError("A valid business_id UUID is required.")
+        if not conversation_id or not isinstance(conversation_id, uuid.UUID):
+            raise ValueError("A valid conversation_id UUID is required.")
+        if limit < 1 or offset < 0:
+            raise ValueError("limit must be >= 1 and offset must be >= 0.")
+
+        conditions = (
+            Message.business_id == business_id,
+            Message.conversation_id == conversation_id,
+        )
+        total = int((await db.scalar(select(func.count(Message.id)).where(*conditions))) or 0)
+        if total == 0:
+            return [], 0
+
+        stmt = (
+            select(Message)
+            .where(*conditions)
+            .order_by(Message.created_at.asc(), Message.id.asc())
+            .limit(limit)
+            .offset(offset)
+        )
+        items = list((await db.execute(stmt)).scalars().all())
+        return items, total
+
     async def create_message_idempotent(
         self,
         db: AsyncSession,

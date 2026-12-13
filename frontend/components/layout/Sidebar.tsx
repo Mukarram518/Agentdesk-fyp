@@ -30,7 +30,7 @@ interface SidebarProps {
 
 export const navItems = [
   { id: "dashboard", label: "Dashboard", href: "/" as const, icon: DashboardIcon },
-  { id: "conversations", label: "Conversations", href: undefined, icon: ConversationsIcon },
+  { id: "conversations", label: "Conversations", href: "/conversations" as const, icon: ConversationsIcon },
   { id: "leads", label: "Leads", href: "/leads" as const, icon: LeadsIcon },
   { id: "appointments", label: "Appointments", href: "/appointments" as const, icon: AppointmentsIcon },
   { id: "knowledge", label: "Knowledge Base", href: "/knowledge" as const, icon: KnowledgeIcon },
@@ -52,13 +52,14 @@ export function resolveSidebarActiveItem(
   pathname: string | null | undefined
 ): string {
   if (pathname) {
+    if (pathname === "/conversations" || pathname.startsWith("/conversations/")) return "conversations";
     if (pathname === "/leads" || pathname.startsWith("/leads/")) return "leads";
     if (pathname === "/appointments" || pathname.startsWith("/appointments/")) return "appointments";
     if (pathname === "/knowledge" || pathname.startsWith("/knowledge/")) return "knowledge";
     if (pathname === "/agents" || pathname.startsWith("/agents/")) return "agents";
     if (pathname === "/voice" || pathname.startsWith("/voice/")) return "voice";
     if (pathname === "/settings" || pathname.startsWith("/settings/")) return "settings";
-    if (pathname === "/") return activeItem || "dashboard";
+    if (pathname === "/") return "dashboard";
   }
   return activeItem || "dashboard";
 }

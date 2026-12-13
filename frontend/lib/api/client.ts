@@ -67,6 +67,12 @@ import type {
   VoiceSessionCreateRequest,
   VoiceSessionCreateResponse,
 } from "@/types/voice";
+import type {
+  ConversationDetail,
+  ConversationFilters,
+  ConversationListResponse,
+  ConversationMessagesResponse,
+} from "@/types/conversations";
 import {
   ApiHttpError,
   ApiNetworkError,
@@ -149,6 +155,17 @@ export type {
   WhatsAppDisconnectResponse,
   WhatsAppIntegrationStatus,
 } from "@/types/whatsapp";
+export type {
+  ConversationChannel,
+  ConversationDetail,
+  ConversationFilters,
+  ConversationLanguage,
+  ConversationListResponse,
+  ConversationMessage,
+  ConversationMessagesResponse,
+  ConversationStatus,
+  ConversationSummary,
+} from "@/types/conversations";
 
 export const DEFAULT_CSV_EXPORT_FILENAME = "leads.csv";
 
@@ -800,6 +817,65 @@ export class ApiClient {
     return this.post<VoiceSessionCreateResponse>(
       "/api/v1/voice/session",
       payload?.language ? { language: payload.language } : {}
+    );
+  }
+
+  // =====================================================================
+  // Conversation History Endpoints (Phase 13)
+  // =====================================================================
+
+  async listConversations(
+    filters?: ConversationFilters
+  ): Promise<ConversationListResponse> {
+    const queryParams = filters
+      ? {
+          channel: filters.channel ?? undefined,
+          language: filters.language ?? undefined,
+          status: filters.status ?? undefined,
+          date_from: filters.date_from ?? undefined,
+          date_to: filters.date_to ?? undefined,
+          sort: filters.sort ?? undefined,
+          order: filters.order ?? undefined,
+          limit: filters.limit ?? undefined,
+          offset: filters.offset ?? undefined,
+        }
+      : undefined;
+    return this.get<ConversationListResponse>("/api/v1/conversations", {
+      params: queryParams,
+      cache: "no-store",
+    });
+  }
+
+  async getConversation(conversationId: string): Promise<ConversationDetail> {
+    const cleanId = conversationId.trim();
+    if (!cleanId) {
+      throw new Error("A valid conversationId is required.");
+    }
+    return this.get<ConversationDetail>(
+      `/api/v1/conversations/${encodeURIComponent(cleanId)}`,
+      { cache: "no-store" }
+    );
+  }
+
+  async getConversationMessages(
+    conversationId: string,
+    params?: { limit?: number; offset?: number }
+  ): Promise<ConversationMessagesResponse> {
+    const cleanId = conversationId.trim();
+    if (!cleanId) {
+      throw new Error("A valid conversationId is required.");
+    }
+    return this.get<ConversationMessagesResponse>(
+      `/api/v1/conversations/${encodeURIComponent(cleanId)}/messages`,
+      {
+        params: params
+          ? {
+              limit: params.limit ?? undefined,
+              offset: params.offset ?? undefined,
+            }
+          : undefined,
+        cache: "no-store",
+      }
     );
   }
 }

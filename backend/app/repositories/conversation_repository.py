@@ -1,10 +1,10 @@
 """Conversation database repository for managing conversation threads and lifecycle."""
 
 from datetime import datetime, timezone
-from typing import List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -15,6 +15,11 @@ from app.models.conversation import (
     ConversationStatus,
 )
 from app.models.message import Message
+
+
+def _validate_business_id(business_id: uuid.UUID) -> None:
+    if not business_id or not isinstance(business_id, uuid.UUID):
+        raise ValueError("A valid business_id UUID is required.")
 
 
 class ConversationRepository:
@@ -240,6 +245,13 @@ class ConversationRepository:
         messages.reverse()  # Chronological order of the most recent N messages
         return messages
 
+    ALLOWED_SORT_COLUMNS: Dict[str, Any] = {
+        "started_at": Conversation.started_at,
+        "created_at": Conversation.created_at,
+        "updated_at": Conversation.updated_at,
+    }
+    VALID_SORT_ORDERS = frozenset({"asc", "desc"})
+
     async def list_by_business(
         self,
         db: AsyncSession,
@@ -250,10 +262,11 @@ class ConversationRepository:
         offset: int = 0,
     ) -> List[Conversation]:
         """Lists conversations belonging to a business with optional filtering and pagination."""
+        _validate_business_id(business_id)
         stmt = (
             select(Conversation)
             .where(Conversation.business_id == business_id)
-            .order_by(Conversation.created_at.desc())
+            .order_by(Conversation.created_at.desc(), Conversation.id.desc())
         )
         if channel:
             stmt = stmt.where(Conversation.channel == channel)
@@ -266,6 +279,125 @@ class ConversationRepository:
 
         result = await db.execute(stmt)
         return list(result.scalars().all())
+
+    async def list_by_business_with_stats(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        channel: Optional[str] = None,
+        language: Optional[str] = None,
+        status: Optional[str] = None,
+        date_from: Optional[datetime] = None,
+        date_to: Optional[datetime] = None,
+        sort: str = "started_at",
+        order: str = "desc",
+        limit: int = 20,
+        offset: int = 0,
+    ) -> Tuple[List[Tuple[Conversation, int, Optional[str], Optional[datetime]]], int]:
+        """Lists tenant conversations with filters, pagination, total count, and message summary stats."""
+        _validate_business_id(business_id)
+        if limit < 1 or offset < 0:
+            raise ValueError("limit must be >= 1 and offset must be >= 0.")
+        if date_from is not None and date_to is not None and date_from > date_to:
+            raise ValueError("date_from must be less than or equal to date_to.")
+        if sort not in self.ALLOWED_SORT_COLUMNS:
+            raise ValueError("Unsupported conversation sort field.")
+        if order not in self.VALID_SORT_ORDERS:
+            raise ValueError("Unsupported conversation sort order.")
+
+        conditions: List[Any] = [Conversation.business_id == business_id]
+        if channel is not None:
+            conditions.append(Conversation.channel == channel.strip().lower())
+        if language is not None:
+            conditions.append(Conversation.language == language.strip().lower())
+        if status is not None:
+            conditions.append(Conversation.status == status.strip().lower())
+        if date_from is not None:
+            conditions.append(Conversation.started_at >= date_from)
+        if date_to is not None:
+            conditions.append(Conversation.started_at <= date_to)
+
+        total = int(
+            (await db.scalar(select(func.count(Conversation.id)).where(*conditions))) or 0
+        )
+        if total == 0:
+            return [], 0
+
+        sort_col = self.ALLOWED_SORT_COLUMNS[sort]
+        order_clauses = (
+            (sort_col.asc(), Conversation.id.asc())
+            if order == "asc"
+            else (sort_col.desc(), Conversation.id.desc())
+        )
+        conv_stmt = (
+            select(Conversation)
+            .where(*conditions)
+            .order_by(*order_clauses)
+            .limit(limit)
+            .offset(offset)
+        )
+        conversations = list((await db.execute(conv_stmt)).scalars().all())
+        if not conversations:
+            return [], total
+
+        conv_ids = [conv.id for conv in conversations]
+        stats_stmt = (
+            select(
+                Message.conversation_id,
+                func.count(Message.id).label("msg_count"),
+                func.max(Message.created_at).label("last_at"),
+            )
+            .where(
+                Message.business_id == business_id,
+                Message.conversation_id.in_(conv_ids),
+            )
+            .group_by(Message.conversation_id)
+        )
+        stats_rows = (await db.execute(stats_stmt)).all()
+        counts_by_conv: Dict[uuid.UUID, int] = {
+            row.conversation_id: int(row.msg_count or 0) for row in stats_rows
+        }
+        last_at_by_conv: Dict[uuid.UUID, Optional[datetime]] = {
+            row.conversation_id: row.last_at for row in stats_rows
+        }
+
+        # Fetch the most recent message content for each conversation on the current page
+        ranked_subq = (
+            select(
+                Message.conversation_id.label("conversation_id"),
+                Message.content.label("content"),
+                func.row_number()
+                .over(
+                    partition_by=Message.conversation_id,
+                    order_by=(Message.created_at.desc(), Message.id.desc()),
+                )
+                .label("rn"),
+            )
+            .where(
+                Message.business_id == business_id,
+                Message.conversation_id.in_(conv_ids),
+            )
+            .subquery()
+        )
+        latest_msg_stmt = select(ranked_subq.c.conversation_id, ranked_subq.c.content).where(
+            ranked_subq.c.rn == 1
+        )
+        latest_rows = (await db.execute(latest_msg_stmt)).all()
+        preview_by_conv: Dict[uuid.UUID, str] = {
+            row.conversation_id: row.content for row in latest_rows if row.content
+        }
+
+        enriched: List[Tuple[Conversation, int, Optional[str], Optional[datetime]]] = [
+            (
+                conv,
+                counts_by_conv.get(conv.id, 0),
+                preview_by_conv.get(conv.id),
+                last_at_by_conv.get(conv.id),
+            )
+            for conv in conversations
+        ]
+        return enriched, total
 
 
 conversation_repository = ConversationRepository()

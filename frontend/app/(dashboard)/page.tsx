@@ -89,7 +89,10 @@ export default function DashboardPage() {
   const displayName = user?.full_name || (user?.email ? user.email.split("@")[0] : "Business Owner");
 
   return (
-    <AppShell onConfigureWorkspace={() => setIsOnboardingModalOpen(true)}>
+    <AppShell
+      activeItem="dashboard"
+      onConfigureWorkspace={() => setIsOnboardingModalOpen(true)}
+    >
       <div className="space-y-8">
         {/* Top Greeting Section */}
         <section className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
