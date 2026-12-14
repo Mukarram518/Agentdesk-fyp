@@ -14,6 +14,7 @@ export * from "./voice";
 export * from "./whatsapp";
 export * from "./conversations";
 export * from "./dashboard";
+export * from "./analytics";
 
 export interface SystemHealth {
   status: "healthy" | "unhealthy" | "degraded";

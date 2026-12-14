@@ -657,6 +657,7 @@ async def test_alembic_0013_outbox_migration_upgrade_and_downgrade_on_test_db():
         "0015_google_calendar_fields",
         "0016_whatsapp_foundation",
         "0017_whatsapp_delivery_states",
+        "0018_analytics_snapshots",
     )
     assert any(
         job.coroutine == recover_pending_lead_notifications

@@ -48,6 +48,7 @@ def test_migration_chain_and_head_revision():
         "0015_google_calendar_fields",
         "0016_whatsapp_foundation",
         "0017_whatsapp_delivery_states",
+        "0018_analytics_snapshots",
     )
 
     # Verify revision details and parent lineage

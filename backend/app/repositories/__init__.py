@@ -35,6 +35,10 @@ from app.repositories.webhook_event_repository import (
     webhook_event_repository,
     WebhookEventRepository,
 )
+from app.repositories.analytics_repository import (
+    analytics_repository,
+    AnalyticsRepository,
+)
 
 __all__ = [
     "user_repository",
@@ -59,5 +63,7 @@ __all__ = [
     "WhatsAppIntegrationRepository",
     "webhook_event_repository",
     "WebhookEventRepository",
+    "analytics_repository",
+    "AnalyticsRepository",
 ]
 

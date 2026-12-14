@@ -7,7 +7,7 @@ Defines background tasks executed by the ARQ worker process:
 - Strict non-retry of permanent document errors (unsupported formats, corruption, etc.).
 """
 
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Union
 import uuid
 
 from arq.worker import Retry
@@ -40,6 +40,10 @@ from app.services.whatsapp_outbound_service import (
     WhatsAppOutboundResult,
     WhatsAppOutboundService,
     WhatsAppOutboundStatus,
+)
+from app.services.analytics_service import (
+    AnalyticsSnapshotRunSummary,
+    AnalyticsService,
 )
 from app.repositories.lead_outbox_repository import OUTBOX_RECOVERY_BATCH_SIZE
 from app.repositories.message_repository import (
@@ -611,5 +615,38 @@ async def recover_pending_whatsapp_outbound_messages(
         return {
             "status": "error",
             "error": "WhatsApp outbound recovery sweep failed.",
+        }
+
+
+async def generate_daily_analytics_snapshots(
+    ctx: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Scheduled ARQ job computing and idempotently upserting daily AnalyticsSnapshot rows."""
+    session_factory = ctx.get("session_factory") or async_session_factory
+    now_utc = ctx.get("now")
+    batch_size = int(ctx.get("analytics_snapshot_batch_size", 100))
+    business_ids = ctx.get("business_ids")
+
+    service = AnalyticsService()
+    try:
+        summary: AnalyticsSnapshotRunSummary = await service.generate_daily_snapshots_batch(
+            session_factory=session_factory,
+            now_utc=now_utc,
+            batch_size=batch_size,
+            business_ids=business_ids,
+        )
+        return {
+            "status": "completed",
+            "businesses_scanned": summary.businesses_scanned,
+            "snapshots_upserted": summary.snapshots_upserted,
+            "errors": summary.errors,
+        }
+    except Exception as exc:
+        logger.exception(
+            f"Unexpected error in ARQ task generate_daily_analytics_snapshots: {type(exc).__name__}"
+        )
+        return {
+            "status": "error",
+            "error": "Daily analytics snapshot generation failed.",
         }
 

@@ -28,16 +28,23 @@ interface SidebarProps {
   onSelectItem?: (item: string) => void;
 }
 
-export const navItems = [
-  { id: "dashboard", label: "Dashboard", href: "/" as const, icon: DashboardIcon },
-  { id: "conversations", label: "Conversations", href: "/conversations" as const, icon: ConversationsIcon },
-  { id: "leads", label: "Leads", href: "/leads" as const, icon: LeadsIcon },
-  { id: "appointments", label: "Appointments", href: "/appointments" as const, icon: AppointmentsIcon },
-  { id: "knowledge", label: "Knowledge Base", href: "/knowledge" as const, icon: KnowledgeIcon },
-  { id: "agents", label: "AI Agents", href: "/agents" as const, icon: AgentsIcon },
-  { id: "voice", label: "Voice Simulator", href: "/voice" as const, icon: MicIcon },
-  { id: "analytics", label: "Analytics", href: undefined, icon: AnalyticsIcon },
-  { id: "settings", label: "Settings", href: "/settings" as const, icon: SettingsIcon },
+export interface SidebarNavItem {
+  id: string;
+  label: string;
+  href?: string;
+  icon: React.ComponentType<{ className?: string }>;
+}
+
+export const navItems: SidebarNavItem[] = [
+  { id: "dashboard", label: "Dashboard", href: "/", icon: DashboardIcon },
+  { id: "conversations", label: "Conversations", href: "/conversations", icon: ConversationsIcon },
+  { id: "leads", label: "Leads", href: "/leads", icon: LeadsIcon },
+  { id: "appointments", label: "Appointments", href: "/appointments", icon: AppointmentsIcon },
+  { id: "knowledge", label: "Knowledge Base", href: "/knowledge", icon: KnowledgeIcon },
+  { id: "agents", label: "AI Agents", href: "/agents", icon: AgentsIcon },
+  { id: "voice", label: "Voice Simulator", href: "/voice", icon: MicIcon },
+  { id: "analytics", label: "Analytics", href: "/analytics", icon: AnalyticsIcon },
+  { id: "settings", label: "Settings", href: "/settings", icon: SettingsIcon },
 ];
 
 export interface SidebarNavProps {
@@ -58,6 +65,7 @@ export function resolveSidebarActiveItem(
     if (pathname === "/knowledge" || pathname.startsWith("/knowledge/")) return "knowledge";
     if (pathname === "/agents" || pathname.startsWith("/agents/")) return "agents";
     if (pathname === "/voice" || pathname.startsWith("/voice/")) return "voice";
+    if (pathname === "/analytics" || pathname.startsWith("/analytics/")) return "analytics";
     if (pathname === "/settings" || pathname.startsWith("/settings/")) return "settings";
     if (pathname === "/") return "dashboard";
   }

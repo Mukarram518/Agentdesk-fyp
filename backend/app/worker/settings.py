@@ -11,6 +11,7 @@ from app.providers.embeddings import get_embedding_provider
 from app.providers.email import EmailConfigurationError, get_email_provider
 from app.providers.storage import get_storage_provider
 from app.worker.tasks import (
+    generate_daily_analytics_snapshots,
     notify_owner_new_lead,
     process_knowledge_file,
     process_whatsapp_inbound_event,
@@ -109,6 +110,13 @@ class WorkerSettings:
             recover_pending_whatsapp_outbound_messages,
             second={0, 30},
             run_at_startup=True,
+            unique=True,
+        ),
+        cron(
+            generate_daily_analytics_snapshots,
+            hour=0,
+            minute=5,
+            run_at_startup=False,
             unique=True,
         ),
     ]

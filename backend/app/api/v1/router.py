@@ -9,6 +9,7 @@ from app.api.v1.agents import router as agents_router
 from app.api.v1.appointments import router as appointments_router
 from app.api.v1.conversations import router as conversations_router
 from app.api.v1.dashboard import router as dashboard_router
+from app.api.v1.analytics import router as analytics_router
 from app.api.v1.integrations import router as integrations_router
 from app.api.v1.leads import router as leads_router
 from app.api.v1.webhooks import router as webhooks_router
@@ -44,6 +45,9 @@ api_v1_router.include_router(conversations_router, prefix="/conversations", tags
 
 # Mount Owner Dashboard routes under v1 (/api/v1/dashboard)
 api_v1_router.include_router(dashboard_router, prefix="/dashboard", tags=["Dashboard"])
+
+# Mount Owner Analytics routes under v1 (/api/v1/analytics)
+api_v1_router.include_router(analytics_router, prefix="/analytics", tags=["Analytics"])
 
 # Mount Integrations routes under v1 (/api/v1/integrations)
 api_v1_router.include_router(integrations_router, prefix="/integrations", tags=["Integrations"])

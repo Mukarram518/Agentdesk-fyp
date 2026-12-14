@@ -119,6 +119,7 @@ def test_migration_0011_chain_and_definition():
         "0015_google_calendar_fields",
         "0016_whatsapp_foundation",
         "0017_whatsapp_delivery_states",
+        "0018_analytics_snapshots",
     )
 
     mig_path = os.path.join(backend_dir, "alembic", "versions", "0011_public_widget_identity.py")

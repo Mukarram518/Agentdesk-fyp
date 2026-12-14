@@ -126,6 +126,7 @@ def test_alembic_migration_configuration():
         "0015_google_calendar_fields",
         "0016_whatsapp_foundation",
         "0017_whatsapp_delivery_states",
+        "0018_analytics_snapshots",
     )
 
 
@@ -207,5 +208,6 @@ def test_alembic_accepts_test_database_in_testing_mode():
             "0015_google_calendar_fields",
             "0016_whatsapp_foundation",
             "0017_whatsapp_delivery_states",
+            "0018_analytics_snapshots",
         )
     )

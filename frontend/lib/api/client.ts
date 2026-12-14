@@ -74,6 +74,12 @@ import type {
   ConversationMessagesResponse,
 } from "@/types/conversations";
 import type { DashboardSummaryResponse } from "@/types/dashboard";
+import type {
+  AnalyticsDateRangeParams,
+  AnalyticsIntentsResponse,
+  AnalyticsSummaryResponse,
+  AnalyticsTimeseriesResponse,
+} from "@/types/analytics";
 import {
   ApiHttpError,
   ApiNetworkError,
@@ -182,6 +188,20 @@ export type {
   DashboardWebChatStatus,
   DashboardWhatsAppStatus,
 } from "@/types/dashboard";
+export type {
+  AnalyticsBundle,
+  AnalyticsChannelBreakdownItem,
+  AnalyticsDatePreset,
+  AnalyticsDateRangeParams,
+  AnalyticsIntentItem,
+  AnalyticsIntentsResponse,
+  AnalyticsIntentType,
+  AnalyticsSnapshotCoverage,
+  AnalyticsSummaryResponse,
+  AnalyticsTimeseriesPoint,
+  AnalyticsTimeseriesResponse,
+  AnalyticsTotals,
+} from "@/types/analytics";
 
 export const DEFAULT_CSV_EXPORT_FILENAME = "leads.csv";
 
@@ -901,6 +921,56 @@ export class ApiClient {
 
   async getDashboardSummary(): Promise<DashboardSummaryResponse> {
     return this.get<DashboardSummaryResponse>("/api/v1/dashboard/summary", {
+      cache: "no-store",
+    });
+  }
+
+  // =====================================================================
+  // Owner Analytics Endpoints (Phase 15)
+  // =====================================================================
+
+  async getAnalyticsSummary(
+    params?: AnalyticsDateRangeParams
+  ): Promise<AnalyticsSummaryResponse> {
+    return this.get<AnalyticsSummaryResponse>("/api/v1/analytics/summary", {
+      params: params
+        ? {
+            date_from: params.date_from ?? undefined,
+            date_to: params.date_to ?? undefined,
+          }
+        : undefined,
+      cache: "no-store",
+    });
+  }
+
+  async getAnalyticsTimeseries(
+    params?: AnalyticsDateRangeParams
+  ): Promise<AnalyticsTimeseriesResponse> {
+    return this.get<AnalyticsTimeseriesResponse>(
+      "/api/v1/analytics/timeseries",
+      {
+        params: params
+          ? {
+              date_from: params.date_from ?? undefined,
+              date_to: params.date_to ?? undefined,
+            }
+          : undefined,
+        cache: "no-store",
+      }
+    );
+  }
+
+  async getAnalyticsIntents(
+    params?: AnalyticsDateRangeParams & { limit?: number }
+  ): Promise<AnalyticsIntentsResponse> {
+    return this.get<AnalyticsIntentsResponse>("/api/v1/analytics/intents", {
+      params: params
+        ? {
+            date_from: params.date_from ?? undefined,
+            date_to: params.date_to ?? undefined,
+            limit: params.limit ?? undefined,
+          }
+        : undefined,
       cache: "no-store",
     });
   }

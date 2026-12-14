@@ -600,6 +600,7 @@ async def test_alembic_0012_leads_migration_upgrade_and_downgrade_on_test_db():
         "0015_google_calendar_fields",
         "0016_whatsapp_foundation",
         "0017_whatsapp_delivery_states",
+        "0018_analytics_snapshots",
     )
     rev = script.get_revision("0012_leads_table")
     assert rev is not None

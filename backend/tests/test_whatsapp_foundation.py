@@ -82,7 +82,10 @@ async def test_alembic_0016_whatsapp_foundation_upgrade_downgrade_preserves_data
     alembic_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
 
     script = ScriptDirectory.from_config(alembic_cfg)
-    assert script.get_current_head() == "0017_whatsapp_delivery_states"
+    assert script.get_current_head() in (
+        "0017_whatsapp_delivery_states",
+        "0018_analytics_snapshots",
+    )
     rev = script.get_revision("0016_whatsapp_foundation")
     assert rev is not None
     assert rev.down_revision == "0015_google_calendar_fields"
@@ -190,7 +193,7 @@ async def test_alembic_0016_whatsapp_foundation_upgrade_downgrade_preserves_data
             rev_row = await conn.execute(
                 text("SELECT version_num FROM alembic_version LIMIT 1")
             )
-            assert rev_row.scalar_one() == "0017_whatsapp_delivery_states"
+            assert rev_row.scalar_one() == script.get_current_head()
             msg_row = (
                 await conn.execute(
                     text(
@@ -338,7 +341,7 @@ async def test_alembic_0017_downgrade_succeeds_without_sending_or_ambiguous_rows
             rev_row = await conn.execute(
                 text("SELECT version_num FROM alembic_version LIMIT 1")
             )
-            assert rev_row.scalar_one() == "0017_whatsapp_delivery_states"
+            assert rev_row.scalar_one() == "0018_analytics_snapshots"
     finally:
         await _cleanup_businesses(biz_id)
 
@@ -383,6 +386,9 @@ async def test_alembic_0017_downgrade_blocks_when_sending_or_ambiguous_rows_exis
 
     await engine.dispose()
     try:
+        await asyncio.to_thread(
+            command.downgrade, alembic_cfg, "0017_whatsapp_delivery_states"
+        )
         with pytest.raises(RuntimeError) as exc_info:
             await asyncio.to_thread(
                 command.downgrade, alembic_cfg, "0016_whatsapp_foundation"
@@ -405,6 +411,8 @@ async def test_alembic_0017_downgrade_blocks_when_sending_or_ambiguous_rows_exis
             assert persisted is not None
             assert persisted.delivery_status == blocking_status
     finally:
+        await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
+        await engine.dispose()
         await _cleanup_businesses(biz_id)
 
 

@@ -66,6 +66,7 @@ from app.models.webhook_event import (  # noqa: E402
     WebhookEventStatus,
     VALID_WEBHOOK_EVENT_STATUSES,
 )
+from app.models.analytics_snapshot import AnalyticsSnapshot  # noqa: E402
 
 __all__ = [
     "Base",
@@ -110,4 +111,5 @@ __all__ = [
     "WebhookEvent",
     "WebhookEventStatus",
     "VALID_WEBHOOK_EVENT_STATUSES",
+    "AnalyticsSnapshot",
 ]
