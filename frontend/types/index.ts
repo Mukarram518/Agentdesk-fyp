@@ -13,6 +13,7 @@ export * from "./google-calendar";
 export * from "./voice";
 export * from "./whatsapp";
 export * from "./conversations";
+export * from "./dashboard";
 
 export interface SystemHealth {
   status: "healthy" | "unhealthy" | "degraded";

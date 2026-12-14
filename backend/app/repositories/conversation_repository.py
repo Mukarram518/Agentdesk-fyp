@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -398,6 +398,51 @@ class ConversationRepository:
             for conv in conversations
         ]
         return enriched, total
+
+    async def get_dashboard_counts(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+    ) -> Dict[str, int]:
+        """Returns tenant-scoped aggregate conversation counts by status and channel."""
+        _validate_business_id(business_id)
+        stmt = select(
+            func.count(Conversation.id).label("total"),
+            func.coalesce(
+                func.sum(case((Conversation.status == ConversationStatus.ACTIVE.value, 1), else_=0)),
+                0,
+            ).label("active"),
+            func.coalesce(
+                func.sum(
+                    case((Conversation.status == ConversationStatus.COMPLETED.value, 1), else_=0)
+                ),
+                0,
+            ).label("completed"),
+            func.coalesce(
+                func.sum(case((Conversation.channel == ConversationChannel.WEB.value, 1), else_=0)),
+                0,
+            ).label("web"),
+            func.coalesce(
+                func.sum(
+                    case((Conversation.channel == ConversationChannel.WHATSAPP.value, 1), else_=0)
+                ),
+                0,
+            ).label("whatsapp"),
+            func.coalesce(
+                func.sum(case((Conversation.channel == ConversationChannel.VOICE.value, 1), else_=0)),
+                0,
+            ).label("voice"),
+        ).where(Conversation.business_id == business_id)
+        row = (await db.execute(stmt)).one()
+        return {
+            "total": int(row.total or 0),
+            "active": int(row.active or 0),
+            "completed": int(row.completed or 0),
+            "web": int(row.web or 0),
+            "whatsapp": int(row.whatsapp or 0),
+            "voice": int(row.voice or 0),
+        }
 
 
 conversation_repository = ConversationRepository()

@@ -292,6 +292,43 @@ class AppointmentRepository:
         items = list((await db.execute(items_stmt)).scalars().all())
         return items, total
 
+    async def list_upcoming_for_dashboard(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        now_utc: datetime,
+        limit: int = 5,
+    ) -> Tuple[List[Appointment], int]:
+        """Returns upcoming active appointments (scheduled_at >= now_utc) and upcoming count.
+
+        Excludes cancelled, completed, non-active statuses, and past appointments.
+        """
+        if limit < 1:
+            raise ValueError("limit must be >= 1.")
+        now_norm = (
+            now_utc.replace(tzinfo=timezone.utc)
+            if now_utc.tzinfo is None
+            else now_utc.astimezone(timezone.utc)
+        )
+        conditions = [
+            Appointment.business_id == business_id,
+            Appointment.status.in_(ACTIVE_APPOINTMENT_STATUSES),
+            Appointment.scheduled_at >= now_norm,
+        ]
+        total = int((await db.execute(select(func.count(Appointment.id)).where(*conditions))).scalar_one() or 0)
+        if total == 0:
+            return [], 0
+
+        items_stmt = (
+            select(Appointment)
+            .where(*conditions)
+            .order_by(Appointment.scheduled_at.asc(), Appointment.id.asc())
+            .limit(limit)
+        )
+        items = list((await db.execute(items_stmt)).scalars().all())
+        return items, total
+
     async def update_appointment(
         self,
         db: AsyncSession,

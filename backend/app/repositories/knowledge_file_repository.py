@@ -144,6 +144,61 @@ class KnowledgeFileRepository:
         await db.flush()
         return True
 
+    async def get_dashboard_counts(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+    ) -> dict[str, int]:
+        """Returns tenant-scoped knowledge file counts grouped by processing status."""
+        from sqlalchemy import case
+
+        stmt = select(
+            func.count(KnowledgeFile.id).label("total"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (KnowledgeFile.processing_status == KnowledgeFileStatus.READY.value, 1),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("ready"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            KnowledgeFile.processing_status.in_(
+                                [
+                                    KnowledgeFileStatus.PENDING.value,
+                                    KnowledgeFileStatus.PROCESSING.value,
+                                ]
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("processing"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (KnowledgeFile.processing_status == KnowledgeFileStatus.FAILED.value, 1),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("failed"),
+        ).where(KnowledgeFile.business_id == business_id)
+        row = (await db.execute(stmt)).one()
+        return {
+            "total": int(row.total or 0),
+            "ready": int(row.ready or 0),
+            "processing": int(row.processing or 0),
+            "failed": int(row.failed or 0),
+        }
+
 
 knowledge_file_repository = KnowledgeFileRepository()
 

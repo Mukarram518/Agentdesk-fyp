@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Any, AsyncIterator, Dict, List, Optional, Tuple
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -309,6 +309,57 @@ class LeadRepository:
 
         items = list((await db.execute(stmt)).scalars().all())
         return items, total
+
+    async def get_dashboard_counts(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+    ) -> Dict[str, int]:
+        """Returns tenant-scoped aggregate lead counts by status and score."""
+        _validate_business_id(business_id)
+        stmt = select(
+            func.count(Lead.id).label("total"),
+            func.coalesce(
+                func.sum(case((Lead.status == LeadStatus.NEW.value, 1), else_=0)),
+                0,
+            ).label("new"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            Lead.status.in_(
+                                [LeadStatus.QUALIFIED.value, LeadStatus.CONVERTED.value]
+                            ),
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("qualified"),
+            func.coalesce(
+                func.sum(case((Lead.score == LeadScore.HOT.value, 1), else_=0)),
+                0,
+            ).label("hot"),
+            func.coalesce(
+                func.sum(case((Lead.score == LeadScore.WARM.value, 1), else_=0)),
+                0,
+            ).label("warm"),
+            func.coalesce(
+                func.sum(case((Lead.score == LeadScore.COLD.value, 1), else_=0)),
+                0,
+            ).label("cold"),
+        ).where(Lead.business_id == business_id)
+        row = (await db.execute(stmt)).one()
+        return {
+            "total": int(row.total or 0),
+            "new": int(row.new or 0),
+            "qualified": int(row.qualified or 0),
+            "hot": int(row.hot or 0),
+            "warm": int(row.warm or 0),
+            "cold": int(row.cold or 0),
+        }
 
     async def iter_for_export(
         self,

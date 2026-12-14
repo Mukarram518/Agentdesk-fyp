@@ -432,5 +432,44 @@ class KnowledgeRepository:
         rows = result.all()
         return [(row[0], float(row[1])) for row in rows]
 
+    async def get_dashboard_counts(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+    ) -> dict[str, int]:
+        """Returns tenant-scoped FAQ and document-chunk counts."""
+        from sqlalchemy import case
+
+        stmt = select(
+            func.coalesce(
+                func.sum(
+                    case(
+                        (KnowledgeBaseEntry.source_type == KnowledgeSourceType.FAQ.value, 1),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("faq_count"),
+            func.coalesce(
+                func.sum(
+                    case(
+                        (
+                            KnowledgeBaseEntry.source_type
+                            == KnowledgeSourceType.DOCUMENT_CHUNK.value,
+                            1,
+                        ),
+                        else_=0,
+                    )
+                ),
+                0,
+            ).label("chunk_count"),
+        ).where(KnowledgeBaseEntry.business_id == business_id)
+        row = (await db.execute(stmt)).one()
+        return {
+            "faq_count": int(row.faq_count or 0),
+            "chunk_count": int(row.chunk_count or 0),
+        }
+
 
 knowledge_repository = KnowledgeRepository()

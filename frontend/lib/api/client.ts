@@ -73,6 +73,7 @@ import type {
   ConversationListResponse,
   ConversationMessagesResponse,
 } from "@/types/conversations";
+import type { DashboardSummaryResponse } from "@/types/dashboard";
 import {
   ApiHttpError,
   ApiNetworkError,
@@ -166,6 +167,21 @@ export type {
   ConversationStatus,
   ConversationSummary,
 } from "@/types/conversations";
+export type {
+  DashboardAgentSummary,
+  DashboardAppointmentItem,
+  DashboardCalendarStatus,
+  DashboardChannelsStatus,
+  DashboardConversationItem,
+  DashboardKnowledgeStatus,
+  DashboardLeadItem,
+  DashboardOverviewCounts,
+  DashboardSetupReadiness,
+  DashboardSummaryResponse,
+  DashboardVoiceStatus,
+  DashboardWebChatStatus,
+  DashboardWhatsAppStatus,
+} from "@/types/dashboard";
 
 export const DEFAULT_CSV_EXPORT_FILENAME = "leads.csv";
 
@@ -877,6 +893,16 @@ export class ApiClient {
         cache: "no-store",
       }
     );
+  }
+
+  // =====================================================================
+  // Owner Dashboard Summary Endpoint (Phase 14)
+  // =====================================================================
+
+  async getDashboardSummary(): Promise<DashboardSummaryResponse> {
+    return this.get<DashboardSummaryResponse>("/api/v1/dashboard/summary", {
+      cache: "no-store",
+    });
   }
 }
 
