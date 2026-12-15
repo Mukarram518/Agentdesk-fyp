@@ -853,7 +853,6 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
     generation: 0,
     bridgeInitialized: false,
     activeInstanceId: null,
-    activeChallenge: null,
     lastBridgeAction: null,
     host: null,
     shadow: null,
@@ -865,6 +864,7 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
     challengeExpireTimer: null,
     dispose: null,
   };
+  var activeChallenge = null;
   registry.set(registryKey, instance);
 
   function createSvgIcon(kind) {
@@ -1099,6 +1099,7 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
     // Strictly closure-private transport state: NEVER expose JWTs, expiries,
     // or pending request maps on instance, window, DOM, storage, or postMessage.
     var sessionState = null;
+    var lastSessionToken = null;
     var sessionInFlightPromise = null;
     var activeConversationId = null;
     var conversationEpoch = 0;
@@ -1180,6 +1181,9 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
         return Promise.resolve({ ok: true, token: sessionState.token });
       }
 
+      var previousToken =
+        (sessionState && typeof sessionState.token === "string" && sessionState.token) ||
+        (typeof lastSessionToken === "string" && lastSessionToken ? lastSessionToken : null);
       if (forceRefresh) {
         sessionState = null;
       }
@@ -1208,7 +1212,7 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
       var reqPromise = postJsonWithTimeout(
         sessionUrl,
         { public_widget_id: config.widgetId },
-        null,
+        previousToken ? { "X-Widget-Token": previousToken } : null,
         SESSION_TIMEOUT_MS,
         pendingAborts
       ).then(
@@ -1237,6 +1241,7 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
             };
           }
           sessionState = parsedSession;
+          lastSessionToken = parsedSession.token;
           return { ok: true, token: parsedSession.token };
         },
         function (err) {
@@ -1378,6 +1383,7 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
                 if (!didRefreshToken) {
                   return sendChatTurnRequest(entry, epochSnapshot, genSnapshot, true);
                 }
+                lastSessionToken = null;
               }
               var mappedErr = mapHttpStatusToError(
                 entry.clientMessageId,
@@ -1611,8 +1617,8 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
         !instance.bridgeInitialized &&
         instance.state === "loaded" &&
         (!instance.challengeRetryTimer ||
-          !instance.activeChallenge ||
-          Date.now() - instance.activeChallenge.issuedAtMs >= 500)
+          !activeChallenge ||
+          Date.now() - activeChallenge.issuedAtMs >= 500)
       ) {
         startChallengeHandshake();
       }
@@ -1627,7 +1633,7 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
       var currentGeneration = instance.generation;
       instance.bridgeInitialized = false;
       instance.activeInstanceId = null;
-      instance.activeChallenge = null;
+      activeChallenge = null;
       resetConversationState();
       shell.setAttribute("data-bridge-initialized", "false");
       clearHandshakeTimers();
@@ -1648,15 +1654,15 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
         expiresAtMs: issuedAtMs + CHALLENGE_TTL_MS,
         used: false,
       };
-      instance.activeChallenge = challengeRecord;
+      activeChallenge = challengeRecord;
 
       function transmitChallenge() {
         if (
           instance.disposed ||
           instance.generation !== currentGeneration ||
-          !instance.activeChallenge ||
-          instance.activeChallenge.used ||
-          Date.now() > instance.activeChallenge.expiresAtMs
+          !activeChallenge ||
+          activeChallenge.used ||
+          Date.now() > activeChallenge.expiresAtMs
         ) {
           return false;
         }
@@ -1675,9 +1681,9 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
           instance.disposed ||
           retryCount >= CHALLENGE_MAX_RETRIES ||
           instance.generation !== currentGeneration ||
-          !instance.activeChallenge ||
-          instance.activeChallenge.used ||
-          Date.now() > instance.activeChallenge.expiresAtMs
+          !activeChallenge ||
+          activeChallenge.used ||
+          Date.now() > activeChallenge.expiresAtMs
         ) {
           return;
         }
@@ -1693,10 +1699,10 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
       instance.challengeExpireTimer = setTimeout(function () {
         if (
           instance.generation === currentGeneration &&
-          instance.activeChallenge &&
-          !instance.activeChallenge.used
+          activeChallenge &&
+          !activeChallenge.used
         ) {
-          instance.activeChallenge = null;
+          activeChallenge = null;
           clearHandshakeTimers();
         }
       }, CHALLENGE_TTL_MS + 50);
@@ -1727,7 +1733,7 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
       }
 
       if (parsed.type === "AGENTDESK_READY") {
-        var ch = instance.activeChallenge;
+        var ch = activeChallenge;
         var now = Date.now();
         if (
           !ch ||
@@ -1763,8 +1769,8 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
       // Reject normal chat/panel events prior to successful handshake initialization
       if (
         !instance.bridgeInitialized ||
-        !instance.activeChallenge ||
-        instance.activeChallenge.generation !== instance.generation
+        !activeChallenge ||
+        activeChallenge.generation !== instance.generation
       ) {
         return;
       }
@@ -1835,7 +1841,7 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
         abortAllPendingFetches();
         inFlightClientMessageId = null;
         instance.bridgeInitialized = false;
-        instance.activeChallenge = null;
+        activeChallenge = null;
         setVisualState("error");
       });
 
@@ -1884,8 +1890,10 @@ const LOADER_IIFE_SOURCE = String.raw`(function () {
       instance.disposed = true;
       conversationEpoch += 1;
       inFlightClientMessageId = null;
+      activeChallenge = null;
       requestsById.clear();
       sessionState = null;
+      lastSessionToken = null;
       sessionInFlightPromise = null;
       activeConversationId = null;
       abortAllPendingFetches();

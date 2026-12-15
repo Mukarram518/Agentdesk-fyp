@@ -12,9 +12,9 @@ import secrets
 from typing import Iterable, Optional
 import uuid
 
-from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import BaseModel, ConfigDict
 
-from app.core.config import get_settings
+from app.core.config import get_settings, unwrap_secret
 from app.core.widget_auth import normalize_origin
 
 VALID_VOICE_ID_REGEX = re.compile(r"^[A-Za-z0-9_-]{2,100}$")
@@ -135,25 +135,25 @@ def _b64url_decode(encoded: str) -> bytes:
 
 
 def _resolve_voice_signing_secret(secret_override: Optional[str] = None) -> str:
+    settings = get_settings()
     if secret_override is not None:
         raw = secret_override.strip()
     else:
-        settings = get_settings()
         ws_secret = getattr(settings, "VOICE_WS_TOKEN_SECRET", None)
-        if isinstance(ws_secret, SecretStr):
-            raw = ws_secret.get_secret_value().strip()
-        elif isinstance(ws_secret, str):
-            raw = ws_secret.strip()
-        else:
-            raw = ""
-        if not raw:
-            widget_secret = getattr(settings, "WIDGET_TOKEN_SECRET", None)
-            raw = widget_secret.strip() if isinstance(widget_secret, str) else ""
+        raw = unwrap_secret(ws_secret)
 
     if not raw or len(raw) < MIN_VOICE_TOKEN_SECRET_LENGTH:
         raise VoiceTokenConfigurationError(
-            "VOICE_WS_TOKEN_SECRET (or WIDGET_TOKEN_SECRET) must be at least 32 characters."
+            "VOICE_WS_TOKEN_SECRET must be configured and at least 32 characters."
         )
+
+    if secret_override is None:
+        widget_raw = unwrap_secret(getattr(settings, "WIDGET_TOKEN_SECRET", None))
+        if widget_raw and hmac.compare_digest(raw, widget_raw):
+            raise VoiceTokenConfigurationError(
+                "VOICE_WS_TOKEN_SECRET must be distinct from WIDGET_TOKEN_SECRET."
+            )
+
     return raw
 
 

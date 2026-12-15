@@ -33,10 +33,9 @@ from pydantic import ValidationError
 from app.models.knowledge import KnowledgeBaseEntry, KnowledgeSourceType
 from app.orchestrator.schemas import AgentType, ChannelType
 from app.services.knowledge_service import KnowledgeService
-from app.tools.base import ToolExecutionContext, ToolResult
+from app.tools.base import ToolExecutionContext
 from app.tools.knowledge_tools import SearchKnowledgeArgs, SearchKnowledgeTool
 from app.tools.registry import (
-    AGENT_TOOL_ALLOWLISTS,
     ToolRegistry,
     create_tool_registry,
     default_tool_registry,
@@ -240,10 +239,13 @@ async def test_search_knowledge_tool_result_projection(
     assert item2["section_title"] == "Warranty Terms"
     assert item2["relevance_distance"] == 0.2346
 
-    # Verify formatted text representation
-    assert "Q: What is the refund policy?" in result.formatted_text
-    assert "A: Full refund within 30 days." in result.formatted_text
-    assert "[Warranty Terms]: Document excerpt" in result.formatted_text
+    # Verify delimited XML-escaped formatted text representation
+    assert "<retrieved_knowledge>" in result.formatted_text
+    assert "</retrieved_knowledge>" in result.formatted_text
+    assert "<question>What is the refund policy?</question>" in result.formatted_text
+    assert "<answer>Full refund within 30 days.</answer>" in result.formatted_text
+    assert "<section>Warranty Terms</section>" in result.formatted_text
+    assert "<answer>Document excerpt regarding service warranty terms.</answer>" in result.formatted_text
 
     # Verify source_ids tracking
     assert result.metadata["source_ids"] == [str(entry1.id), str(entry2.id)]

@@ -8,12 +8,16 @@ from pypdf.errors import FileNotDecryptedError, PdfReadError
 
 from app.services.document_extractor.base import (
     CorruptedDocumentError,
+    DocumentExtractionError,
     EmptyDocumentError,
     ExtractedDocument,
     ExtractedPage,
     NoExtractableTextError,
 )
 from app.services.document_extractor.normalizer import normalize_extracted_text
+
+MAX_PDF_PAGES: int = 200
+MAX_PDF_EXTRACTED_CHARS: int = 500_000
 
 
 def extract_text_from_pdf(data: bytes) -> ExtractedDocument:
@@ -50,7 +54,7 @@ def extract_text_from_pdf(data: bytes) -> ExtractedDocument:
 
     try:
         reader = pypdf.PdfReader(stream)
-    except (PdfReadError, ValueError, EOFError, IndexError, KeyError, TypeError) as e:
+    except (PdfReadError, ValueError, EOFError, IndexError, KeyError, TypeError):
         raise CorruptedDocumentError("PDF document is corrupted, truncated, or malformed.") from None
     except Exception:
         raise CorruptedDocumentError("Failed to parse PDF document.") from None
@@ -78,9 +82,15 @@ def extract_text_from_pdf(data: bytes) -> ExtractedDocument:
     if total_pages == 0:
         raise EmptyDocumentError("PDF document contains no pages.")
 
+    if total_pages > MAX_PDF_PAGES:
+        raise DocumentExtractionError(
+            f"PDF page count ({total_pages}) exceeds maximum allowed limit of {MAX_PDF_PAGES} pages."
+        )
+
     # Extract text page by page
     extracted_pages: List[ExtractedPage] = []
     has_any_text = False
+    total_extracted_chars = 0
 
     for idx, page in enumerate(reader.pages, start=1):
         try:
@@ -92,6 +102,11 @@ def extract_text_from_pdf(data: bytes) -> ExtractedDocument:
 
         norm_text = normalize_extracted_text(raw_text)
         if norm_text:
+            total_extracted_chars += len(norm_text)
+            if total_extracted_chars > MAX_PDF_EXTRACTED_CHARS:
+                raise DocumentExtractionError(
+                    f"PDF extracted text exceeds maximum allowed limit of {MAX_PDF_EXTRACTED_CHARS} characters."
+                )
             has_any_text = True
             extracted_pages.append(ExtractedPage(page_number=idx, text=norm_text))
 

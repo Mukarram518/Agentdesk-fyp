@@ -76,14 +76,16 @@ def format_business_profile(
     """Formats business identity context enclosed in XML tags."""
     lines = [
         BUSINESS_PROFILE_START,
-        f"Business Name: {business_name}",
+        f"Business Name: {_escape_xml_text(business_name)}",
     ]
     if business_slug:
-        lines.append(f"Business Slug: {business_slug}")
+        lines.append(f"Business Slug: {_escape_xml_text(business_slug)}")
     if extra_details:
         for k, v in extra_details.items():
             if v:
-                lines.append(f"{k.replace('_', ' ').title()}: {v}")
+                safe_key = _escape_xml_text(str(k).replace("_", " ").title())
+                safe_val = _escape_xml_text(v)
+                lines.append(f"{safe_key}: {safe_val}")
     lines.append(BUSINESS_PROFILE_END)
     return "\n".join(lines)
 
@@ -174,7 +176,6 @@ def format_existing_lead_context(existing_lead: Optional[Any]) -> Optional[str]:
     """Formats already-captured conversation lead metadata into XML tags for non-repetitive follow-ups."""
     if existing_lead is None:
         return None
-    lead_id = getattr(existing_lead, "id", None)
     name = getattr(existing_lead, "name", None)
     contact = getattr(existing_lead, "contact", None)
     need = getattr(existing_lead, "need", None)
@@ -184,9 +185,8 @@ def format_existing_lead_context(existing_lead: Optional[Any]) -> Optional[str]:
 
     lines = [
         EXISTING_LEAD_START,
-        f"Existing Lead ID: {_escape_xml_text(lead_id)}",
         f"Known Name: {_escape_xml_text(name) if name else 'Not provided yet'}",
-        f"Known Contact: {_escape_xml_text(contact) if contact else 'Not provided yet'}",
+        f"Known Contact: {'Provided (redacted)' if contact else 'Not provided yet'}",
         f"Known Need: {_escape_xml_text(need) if need else 'Not provided yet'}",
         f"Current Score: {_escape_xml_text(score)}",
         f"Current Status: {_escape_xml_text(status)}",
@@ -356,7 +356,7 @@ def build_system_prompt(
     effective_channel = channel.value if channel else "web"
 
     parts = [
-        f"You are the autonomous AI Business Assistant for '{business_name}', communicating on the '{effective_channel}' channel.",
+        f"You are the autonomous AI Business Assistant for '{_escape_xml_text(business_name)}', communicating on the '{effective_channel}' channel.",
         "Your purpose is to assist customers politely, accurately, and efficiently using the business's verified knowledge base.",
         "",
         get_language_instruction(effective_lang),

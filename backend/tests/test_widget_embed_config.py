@@ -29,6 +29,7 @@ from app.core.redis import get_redis_client
 from app.models.agent_config import AgentConfig
 from app.models.business import Business
 from app.schemas.chat import PublicWidgetEmbedConfigResponse
+from app.services.chat_service import WidgetBusinessNotFoundError, chat_service
 
 settings = get_settings()
 TEST_WIDGET_SECRET = "super-secret-widget-signing-key-for-tests-32b!"
@@ -127,12 +128,18 @@ async def test_embed_config_success_greeting_languages_and_normalized_origins(
         chat_enabled=True,
     )
 
-    res = await async_client.get(
+    # Legacy unauthenticated HTTP route is retired (404)
+    http_res = await async_client.get(
         "/api/v1/chat/widget/embed-config",
         params={"public_widget_id": str(biz.public_widget_id)},
     )
-    assert res.status_code == 200
-    data = res.json()
+    assert http_res.status_code == 404
+
+    async with async_session_factory() as db:
+        cfg = await chat_service.get_public_embed_config(
+            db=db, public_widget_id=biz.public_widget_id
+        )
+    data = cfg.model_dump()
 
     assert set(data.keys()) == {
         "business_name",
@@ -149,9 +156,7 @@ async def test_embed_config_success_greeting_languages_and_normalized_origins(
 
 
 @pytest.mark.asyncio
-async def test_embed_config_missing_agent_config_uses_defaults_and_empty_origins(
-    async_client: AsyncClient,
-):
+async def test_embed_config_missing_agent_config_uses_defaults_and_empty_origins():
     """Missing AgentConfig uses documented defaults and empty allowed_origins stays []."""
     biz = await _create_business_with_optional_config(
         name="Default Config Biz",
@@ -159,13 +164,11 @@ async def test_embed_config_missing_agent_config_uses_defaults_and_empty_origins
         create_config=False,
     )
 
-    res = await async_client.get(
-        "/api/v1/chat/widget/embed-config",
-        params={"public_widget_id": str(biz.public_widget_id)},
-    )
-    assert res.status_code == 200
-    data = res.json()
-    assert data == {
+    async with async_session_factory() as db:
+        cfg = await chat_service.get_public_embed_config(
+            db=db, public_widget_id=biz.public_widget_id
+        )
+    assert cfg.model_dump() == {
         "business_name": "Default Config Biz",
         "chat_enabled": True,
         "greeting": None,
@@ -175,7 +178,7 @@ async def test_embed_config_missing_agent_config_uses_defaults_and_empty_origins
 
 
 @pytest.mark.asyncio
-async def test_embed_config_disabled_chat_returns_false_flag(async_client: AsyncClient):
+async def test_embed_config_disabled_chat_returns_false_flag():
     """Active business with chat_enabled=False returns sanitized config with chat_enabled=False."""
     biz = await _create_business_with_optional_config(
         name="Paused Chat Biz",
@@ -184,41 +187,37 @@ async def test_embed_config_disabled_chat_returns_false_flag(async_client: Async
         greeting="Chat is offline.",
     )
 
-    res = await async_client.get(
-        "/api/v1/chat/widget/embed-config",
-        params={"public_widget_id": str(biz.public_widget_id)},
-    )
-    assert res.status_code == 200
-    data = res.json()
-    assert data["business_name"] == "Paused Chat Biz"
-    assert data["chat_enabled"] is False
-    assert data["allowed_origins"] == ["https://paused.example"]
+    async with async_session_factory() as db:
+        cfg = await chat_service.get_public_embed_config(
+            db=db, public_widget_id=biz.public_widget_id
+        )
+    assert cfg.business_name == "Paused Chat Biz"
+    assert cfg.chat_enabled is False
+    assert cfg.allowed_origins == ["https://paused.example"]
 
 
 @pytest.mark.asyncio
 async def test_embed_config_unknown_inactive_or_invalid_uuid_rejected(
     async_client: AsyncClient,
 ):
-    """Unknown UUID and inactive business return identical 404; invalid UUID returns 422."""
-    res_unknown = await async_client.get(
-        "/api/v1/chat/widget/embed-config",
-        params={"public_widget_id": str(uuid.uuid4())},
-    )
-    assert res_unknown.status_code == 404
+    """Unknown UUID and inactive business raise WidgetBusinessNotFoundError; legacy route returns 404."""
+    async with async_session_factory() as db:
+        with pytest.raises(WidgetBusinessNotFoundError):
+            await chat_service.get_public_embed_config(
+                db=db, public_widget_id=uuid.uuid4()
+            )
 
-    inactive_biz = await _create_business_with_optional_config(is_active=False)
-    res_inactive = await async_client.get(
+        inactive_biz = await _create_business_with_optional_config(is_active=False)
+        with pytest.raises(WidgetBusinessNotFoundError):
+            await chat_service.get_public_embed_config(
+                db=db, public_widget_id=inactive_biz.public_widget_id
+            )
+
+    res_legacy = await async_client.get(
         "/api/v1/chat/widget/embed-config",
         params={"public_widget_id": str(inactive_biz.public_widget_id)},
     )
-    assert res_inactive.status_code == 404
-    assert res_unknown.json()["detail"] == res_inactive.json()["detail"]
-
-    res_bad_uuid = await async_client.get(
-        "/api/v1/chat/widget/embed-config",
-        params={"public_widget_id": "not-a-uuid"},
-    )
-    assert res_bad_uuid.status_code == 422
+    assert res_legacy.status_code == 404
 
 
 # =====================================================================
@@ -227,26 +226,25 @@ async def test_embed_config_unknown_inactive_or_invalid_uuid_rejected(
 
 
 @pytest.mark.asyncio
-async def test_embed_config_data_isolation_and_strict_schema(async_client: AsyncClient):
+async def test_embed_config_data_isolation_and_strict_schema():
     """Verifies response leaks zero internal fields, secrets, or cross-tenant data."""
     biz_a = await _create_business_with_optional_config(
         name="Tenant A Public",
         allowed_origins=["https://a.example"],
         greeting="Welcome to A",
     )
-    biz_b = await _create_business_with_optional_config(
+    await _create_business_with_optional_config(
         name="Tenant B Private",
         allowed_origins=["https://b.example"],
         greeting="Secret B greeting",
     )
 
-    res = await async_client.get(
-        "/api/v1/chat/widget/embed-config",
-        params={"public_widget_id": str(biz_a.public_widget_id)},
-    )
-    assert res.status_code == 200
-    body_text = res.text
-    data = res.json()
+    async with async_session_factory() as db:
+        cfg = await chat_service.get_public_embed_config(
+            db=db, public_widget_id=biz_a.public_widget_id
+        )
+    data = cfg.model_dump()
+    body_text = cfg.model_dump_json()
 
     # Forbidden internal/sensitive fields must never appear
     for forbidden_key in (
@@ -289,31 +287,25 @@ async def test_embed_config_data_isolation_and_strict_schema(async_client: Async
 
 
 @pytest.mark.asyncio
-async def test_embed_config_per_ip_limit_and_ignores_forged_xff(
-    async_client: AsyncClient,
-    monkeypatch,
-):
+async def test_embed_config_per_ip_limit_and_ignores_forged_xff(monkeypatch):
     """Per-IP limit (default 60/60s) blocks overflow with 429 + Retry-After and ignores spoofed XFF."""
     biz = await _create_business_with_optional_config()
     assert settings.WIDGET_EMBED_CONFIG_RATE_LIMIT_IP == 60
 
-    # First verify the HTTP route enforces IP limit and ignores forged X-Forwarded-For
     monkeypatch.setattr(settings, "WIDGET_EMBED_CONFIG_RATE_LIMIT_IP", 5)
     for idx in range(5):
-        res_ok = await async_client.get(
-            "/api/v1/chat/widget/embed-config",
-            params={"public_widget_id": str(biz.public_widget_id)},
-            headers={"X-Forwarded-For": f"198.51.100.{idx + 1}"},
+        await enforce_public_widget_embed_config_rate_limit(
+            request=_mock_request(client_ip="198.51.100.1", xff=f"198.51.100.{idx + 1}"),
+            public_widget_id=biz.public_widget_id,
         )
-        assert res_ok.status_code == 200
 
-    res_blocked = await async_client.get(
-        "/api/v1/chat/widget/embed-config",
-        params={"public_widget_id": str(biz.public_widget_id)},
-        headers={"X-Forwarded-For": "203.0.113.200"},
-    )
-    assert res_blocked.status_code == 429
-    assert 1 <= int(res_blocked.headers["Retry-After"]) <= 60
+    with pytest.raises(HTTPException) as exc_blocked:
+        await enforce_public_widget_embed_config_rate_limit(
+            request=_mock_request(client_ip="198.51.100.1", xff="203.0.113.200"),
+            public_widget_id=biz.public_widget_id,
+        )
+    assert exc_blocked.value.status_code == 429
+    assert 1 <= int(exc_blocked.value.headers["Retry-After"]) <= 60
 
 
 @pytest.mark.asyncio
@@ -345,24 +337,25 @@ async def test_embed_config_per_widget_limit_and_atomic_rejection(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_embed_config_concurrency_expiry_trusted_proxy_and_redis_503(
-    async_client: AsyncClient,
     monkeypatch,
 ):
     """Verifies atomic concurrency, TTL expiry/reset, trusted proxies, and sanitized 503."""
     biz = await _create_business_with_optional_config()
 
-    # 1. Concurrency enforcement (limit 6 across 14 simultaneous requests -> 6 x 200, 8 x 429)
+    # 1. Concurrency enforcement (limit 6 across 14 simultaneous calls -> 6 ok, 8 x 429)
     monkeypatch.setattr(settings, "WIDGET_EMBED_CONFIG_RATE_LIMIT_IP", 6)
-    responses = await asyncio.gather(
-        *[
-            async_client.get(
-                "/api/v1/chat/widget/embed-config",
-                params={"public_widget_id": str(biz.public_widget_id)},
+
+    async def _attempt_limit():
+        try:
+            await enforce_public_widget_embed_config_rate_limit(
+                request=_mock_request(client_ip="198.51.100.9"),
+                public_widget_id=biz.public_widget_id,
             )
-            for _ in range(14)
-        ]
-    )
-    statuses = [r.status_code for r in responses]
+            return 200
+        except HTTPException as exc:
+            return exc.status_code
+
+    statuses = await asyncio.gather(*[_attempt_limit() for _ in range(14)])
     assert statuses.count(200) == 6
     assert statuses.count(429) == 8
 
@@ -374,13 +367,14 @@ async def test_embed_config_concurrency_expiry_trusted_proxy_and_redis_503(
 
     broken_redis.eval = broken_eval
     with patch("app.core.rate_limit.get_redis_client", return_value=broken_redis):
-        res_503 = await async_client.get(
-            "/api/v1/chat/widget/embed-config",
-            params={"public_widget_id": str(biz.public_widget_id)},
-        )
-    assert res_503.status_code == 503
-    assert res_503.headers.get("Retry-After") == "5"
-    assert "internal-embed-host" not in res_503.text
+        with pytest.raises(HTTPException) as exc_503:
+            await enforce_public_widget_embed_config_rate_limit(
+                request=_mock_request(client_ip="198.51.100.9"),
+                public_widget_id=biz.public_widget_id,
+            )
+    assert exc_503.value.status_code == 503
+    assert exc_503.value.headers.get("Retry-After") == "5"
+    assert "internal-embed-host" not in str(exc_503.value.detail)
 
     # 3. Trusted proxy policy respects TRUSTED_PROXY_IPS
     monkeypatch.setattr(settings, "TRUSTED_PROXY_IPS", ["10.0.0.0/8"])
@@ -427,19 +421,19 @@ async def test_embed_config_rate_limit_keys_isolated_from_session_and_chat(
     )
     monkeypatch.setattr(settings, "WIDGET_EMBED_CONFIG_RATE_LIMIT_IP", 1)
 
-    res_cfg_1 = await async_client.get(
-        "/api/v1/chat/widget/embed-config",
-        params={"public_widget_id": str(biz.public_widget_id)},
+    # Public widget session endpoint remains unaffected after helper rate limit
+    monkeypatch.setattr(settings, "WIDGET_EMBED_CONFIG_RATE_LIMIT_IP", 1)
+    await enforce_public_widget_embed_config_rate_limit(
+        request=_mock_request(client_ip="127.0.0.1"),
+        public_widget_id=biz.public_widget_id,
     )
-    assert res_cfg_1.status_code == 200
+    with pytest.raises(HTTPException) as exc_cfg:
+        await enforce_public_widget_embed_config_rate_limit(
+            request=_mock_request(client_ip="127.0.0.1"),
+            public_widget_id=biz.public_widget_id,
+        )
+    assert exc_cfg.value.status_code == 429
 
-    res_cfg_2 = await async_client.get(
-        "/api/v1/chat/widget/embed-config",
-        params={"public_widget_id": str(biz.public_widget_id)},
-    )
-    assert res_cfg_2.status_code == 429
-
-    # Public widget session endpoint remains unaffected
     res_sess = await async_client.post(
         "/api/v1/chat/widget/session",
         json={"public_widget_id": str(biz.public_widget_id)},

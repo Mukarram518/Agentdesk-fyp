@@ -32,7 +32,6 @@ from app.orchestrator.schemas import (
     AgentType,
     ChannelType,
     IntentType,
-    LanguageCode,
 )
 from app.schemas.agent_config import AgentConfigUpdate
 from app.services.agent_config_service import agent_config_service
@@ -128,7 +127,15 @@ async def test_phase4_complete_acceptance_workflow():
             "language_priority": ["ur", "en"],
             "voice_id": "eleven-voice-123",
         }
-        put_resp = await client.put("/api/v1/agents/config", json=put_payload)
+        csrf_headers = {
+            "Origin": "http://localhost:3000",
+            "X-Requested-With": "XMLHttpRequest",
+        }
+        put_resp = await client.put(
+            "/api/v1/agents/config",
+            json=put_payload,
+            headers=csrf_headers,
+        )
         assert put_resp.status_code == 200
         updated_data = put_resp.json()
         assert updated_data["tone"] == "professional"
@@ -151,7 +158,11 @@ async def test_phase4_complete_acceptance_workflow():
         # ---------------------------------------------------------
         # Step 7: Attempt a chat request and verify it is rejected with HTTP 403
         # ---------------------------------------------------------
-        widget_token = generate_widget_token(biz_a.id, is_preview=True)
+        widget_token = generate_widget_token(
+            biz_a.id,
+            is_preview=True,
+            user_id=user_a.id,
+        )
         chat_resp = await client.post(
             "/api/v1/chat/messages",
             headers={
@@ -172,6 +183,7 @@ async def test_phase4_complete_acceptance_workflow():
         patch_resp = await client.patch(
             "/api/v1/agents/config",
             json={"chat_enabled": True},
+            headers=csrf_headers,
         )
         assert patch_resp.status_code == 200
         assert patch_resp.json()["chat_enabled"] is True
@@ -196,6 +208,7 @@ async def test_phase4_complete_acceptance_workflow():
         lead_disable_resp = await client.patch(
             "/api/v1/agents/config",
             json={"lead_enabled": False},
+            headers=csrf_headers,
         )
         assert lead_disable_resp.status_code == 200
         assert lead_disable_resp.json()["lead_enabled"] is False
@@ -224,6 +237,7 @@ async def test_phase4_complete_acceptance_workflow():
         voice_disable_resp = await client.patch(
             "/api/v1/agents/config",
             json={"voice_enabled": False},
+            headers=csrf_headers,
         )
         assert voice_disable_resp.status_code == 200
         assert voice_disable_resp.json()["voice_enabled"] is False
@@ -241,6 +255,7 @@ async def test_phase4_complete_acceptance_workflow():
         enable_all_resp = await client.patch(
             "/api/v1/agents/config",
             json={"chat_enabled": True, "lead_enabled": True, "voice_enabled": True},
+            headers=csrf_headers,
         )
         assert enable_all_resp.status_code == 200
         all_enabled = enable_all_resp.json()
@@ -268,7 +283,7 @@ async def test_phase4_complete_acceptance_workflow():
             await session.commit()
 
         # Log out of user A
-        logout_resp = await client.post("/api/v1/auth/logout")
+        logout_resp = await client.post("/api/v1/auth/logout", headers=csrf_headers)
         assert logout_resp.status_code == 200
 
         # Log in as user B

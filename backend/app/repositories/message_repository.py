@@ -194,14 +194,32 @@ class MessageRepository:
         self,
         db: AsyncSession,
         user_message_id: uuid.UUID,
+        business_id: Optional[uuid.UUID] = None,
     ) -> Optional[Message]:
         """Retrieves the assistant reply linked to a specific user message via reply_to_id."""
         stmt = select(Message).where(
             Message.reply_to_id == user_message_id,
             Message.role == MessageRole.ASSISTANT.value,
         )
+        if business_id is not None:
+            stmt = stmt.where(Message.business_id == business_id)
         result = await db.execute(stmt)
         return result.scalar_one_or_none()
+
+    async def count_user_messages(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        conversation_id: uuid.UUID,
+    ) -> int:
+        """Counts persisted user messages within a tenant-scoped conversation."""
+        stmt = select(func.count(Message.id)).where(
+            Message.business_id == business_id,
+            Message.conversation_id == conversation_id,
+            Message.role == MessageRole.USER.value,
+        )
+        return int((await db.execute(stmt)).scalar_one() or 0)
 
     async def get_messages_for_conversation(
         self,

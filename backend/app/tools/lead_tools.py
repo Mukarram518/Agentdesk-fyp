@@ -1,7 +1,6 @@
 """Controlled Lead capture and update tools exposed exclusively to LeadAgent (Phase 8.3)."""
 
 from typing import Any, Optional
-import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -93,7 +92,7 @@ class UpdateLeadArgs(BaseModel):
     """Strict arguments for updating an existing lead with newly gathered details.
 
     Security guarantees:
-    - `extra='forbid'` rejects `business_id`, `conversation_id`, `score`,
+    - `extra='forbid'` rejects `lead_id`, `business_id`, `conversation_id`, `score`,
       `classification`, `status`, and any unexpected fields.
     - Target scope is always verified against trusted `context.business_id` and
       `context.conversation_id`.
@@ -101,10 +100,6 @@ class UpdateLeadArgs(BaseModel):
 
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
-    lead_id: Optional[uuid.UUID] = Field(
-        default=None,
-        description="Optional UUID of the existing lead in the current conversation.",
-    )
     name: Optional[str] = Field(
         default=None,
         max_length=255,
@@ -309,6 +304,13 @@ class UpdateLeadTool(BaseTool):
                 error_code="TOOL_UNAUTHORIZED",
             )
 
+        if context.conversation_id is None:
+            return ToolResult(
+                success=False,
+                error="An active conversation is required to update a lead.",
+                error_code="LEAD_NOT_FOUND",
+            )
+
         validated = args if isinstance(args, UpdateLeadArgs) else UpdateLeadArgs.model_validate(args)
         signals = LeadQualificationSignals(
             has_name=bool(validated.name),
@@ -324,7 +326,6 @@ class UpdateLeadTool(BaseTool):
             op_result = await self.service.update_lead(
                 db=context.db,
                 business_id=context.business_id,
-                lead_id=validated.lead_id,
                 conversation_id=context.conversation_id,
                 name=validated.name,
                 contact=validated.contact,

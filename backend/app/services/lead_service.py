@@ -3,7 +3,7 @@
 import csv
 from dataclasses import dataclass
 import io
-from typing import Any, AsyncIterator, Iterable, List, Optional
+from typing import Any, AsyncIterator, List, Optional
 import uuid
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -572,10 +572,13 @@ class LeadService:
                 business_id=business_id,
                 lead_id=lead_id,
             )
+            if existing is not None and existing.conversation_id is None:
+                raise LeadNotFoundError(
+                    "Orphaned leads cannot be updated through conversation lead operations."
+                )
             if (
                 existing is not None
                 and conversation_id is not None
-                and existing.conversation_id is not None
                 and existing.conversation_id != conversation_id
             ):
                 raise LeadNotFoundError(

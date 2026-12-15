@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies.business import require_business_owner
 from app.core.database import get_db
 from app.core.logging import logger
+from app.core.rate_limit import enforce_appointment_rate_limit
 from app.models.business import Business
 from app.models.business_member import BusinessMember
 from app.schemas.appointment import (
@@ -118,7 +119,12 @@ async def get_appointment_availability(
     db: AsyncSession = Depends(get_db),
 ) -> AppointmentAvailabilityResponse:
     """Computes available booking slots using the business timezone, operating hours, and active bookings."""
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_appointment_rate_limit(
+        membership.user_id,
+        business.id,
+        is_mutation=False,
+    )
     try:
         return await appointment_service.get_availability(
             db,
@@ -207,7 +213,12 @@ async def create_appointment(
     db: AsyncSession = Depends(get_db),
 ) -> AppointmentResponse:
     """Creates a local appointment within business operating hours under concurrency protection."""
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_appointment_rate_limit(
+        membership.user_id,
+        business.id,
+        is_mutation=True,
+    )
     try:
         appointment = await appointment_service.create_appointment(
             db,
@@ -266,7 +277,12 @@ async def update_appointment(
     db: AsyncSession = Depends(get_db),
 ) -> AppointmentResponse:
     """Updates appointment details, reschedules slot, or transitions permitted lifecycle status."""
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_appointment_rate_limit(
+        membership.user_id,
+        business.id,
+        is_mutation=True,
+    )
     try:
         updated = await appointment_service.update_appointment(
             db,
@@ -328,7 +344,12 @@ async def cancel_appointment(
 ) -> AppointmentResponse:
     """Cancels a pending, confirmed, or rescheduled appointment and frees its slot."""
     _ = payload
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_appointment_rate_limit(
+        membership.user_id,
+        business.id,
+        is_mutation=True,
+    )
     try:
         cancelled = await appointment_service.cancel_appointment(
             db,

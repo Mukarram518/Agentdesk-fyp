@@ -128,6 +128,14 @@ export class GoogleCalendarStore {
     this.setState({ ...INITIAL_GOOGLE_CALENDAR_STATE });
   };
 
+  reset = (): void => {
+    this.businessId = null;
+    this.tenantEpoch += 1;
+    this.inFlightStatusFetch = null;
+    this.inFlightCalendarsFetch = null;
+    this.setState({ ...INITIAL_GOOGLE_CALENDAR_STATE });
+  };
+
   fetchStatus = async (options?: {
     loadCalendarsIfConnected?: boolean;
   }): Promise<GoogleCalendarStatus | null> => {

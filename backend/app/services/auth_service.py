@@ -1,13 +1,14 @@
 """Authentication service coordinating registration, login, session lifecycle, and Google OAuth."""
 
 from datetime import datetime, timedelta, timezone
+import hmac
 from typing import Optional, Tuple, Dict, Any
 from urllib.parse import urlencode
 import httpx
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import get_settings
+from app.core.config import get_settings, unwrap_secret
 from app.core.logging import logger
 from app.core.security import (
     hash_password,
@@ -165,9 +166,15 @@ class AuthService:
 
         return session.user
 
-    def get_google_auth_url(self, state: str) -> str:
+    def get_google_auth_url(
+        self,
+        state: str,
+        *,
+        code_challenge: Optional[str] = None,
+    ) -> str:
         """Generates Google OAuth 2.0 authorization URL."""
-        if not settings.GOOGLE_CLIENT_ID or not settings.GOOGLE_CLIENT_SECRET:
+        client_secret = unwrap_secret(settings.GOOGLE_CLIENT_SECRET)
+        if not settings.GOOGLE_CLIENT_ID or not client_secret:
             raise HTTPException(
                 status_code=status.HTTP_501_NOT_IMPLEMENTED,
                 detail="Google OAuth is not configured on this server.",
@@ -182,6 +189,9 @@ class AuthService:
             "access_type": "online",
             "prompt": "select_account",
         }
+        if code_challenge:
+            params["code_challenge"] = code_challenge
+            params["code_challenge_method"] = "S256"
         return f"https://accounts.google.com/o/oauth2/v2/auth?{urlencode(params)}"
 
     async def handle_google_callback(
@@ -193,16 +203,17 @@ class AuthService:
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
         mock_userinfo: Optional[Dict[str, Any]] = None,
+        code_verifier: Optional[str] = None,
     ) -> Tuple[User, str]:
         """Handles Google OAuth authorization code exchange and session establishment.
 
         Follows strict security rules:
-        - Validates OAuth state.
+        - Validates OAuth state in constant time.
         - Rejects unverified email addresses.
         - Does NOT automatically link accounts by email without prior explicit setup.
         """
-        # 1. State validation against CSRF
-        if not state or not expected_state or state != expected_state:
+        # 1. State validation against CSRF (constant-time)
+        if not state or not expected_state or not hmac.compare_digest(state, expected_state):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Invalid or expired OAuth state parameter.",
@@ -212,7 +223,8 @@ class AuthService:
         if mock_userinfo is not None:
             userinfo = mock_userinfo
         else:
-            if not settings.GOOGLE_CLIENT_ID or not settings.GOOGLE_CLIENT_SECRET:
+            client_secret = unwrap_secret(settings.GOOGLE_CLIENT_SECRET)
+            if not settings.GOOGLE_CLIENT_ID or not client_secret:
                 raise HTTPException(
                     status_code=status.HTTP_501_NOT_IMPLEMENTED,
                     detail="Google OAuth is not configured.",
@@ -221,16 +233,29 @@ class AuthService:
             token_url = "https://oauth2.googleapis.com/token"
             data = {
                 "client_id": settings.GOOGLE_CLIENT_ID,
-                "client_secret": settings.GOOGLE_CLIENT_SECRET,
+                "client_secret": client_secret,
                 "code": code,
                 "grant_type": "authorization_code",
                 "redirect_uri": settings.GOOGLE_REDIRECT_URI,
             }
+            if code_verifier:
+                data["code_verifier"] = code_verifier
             try:
                 async with httpx.AsyncClient(timeout=10.0) as client:
                     token_res = await client.post(token_url, data=data)
                     if token_res.status_code != 200:
-                        logger.warning(f"Google token exchange failed: {token_res.text}")
+                        error_code: Optional[str] = None
+                        try:
+                            payload = token_res.json()
+                            if isinstance(payload, dict) and payload.get("error"):
+                                error_code = str(payload.get("error"))[:64]
+                        except Exception:
+                            error_code = None
+                        logger.warning(
+                            "Google token exchange failed status=%s error_code=%s",
+                            token_res.status_code,
+                            error_code or "unknown",
+                        )
                         raise HTTPException(
                             status_code=status.HTTP_400_BAD_REQUEST,
                             detail="Failed to exchange authorization code with Google.",
@@ -252,7 +277,7 @@ class AuthService:
             except HTTPException:
                 raise
             except Exception as e:
-                logger.error(f"Error during Google OAuth flow: {e}")
+                logger.error("Error during Google OAuth flow error_type=%s", type(e).__name__)
                 raise HTTPException(
                     status_code=status.HTTP_502_BAD_GATEWAY,
                     detail="Error communicating with Google identity services.",
@@ -271,7 +296,7 @@ class AuthService:
             )
 
         # Reject unverified emails
-        if not email_verified:
+        if email_verified is not True:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
                 detail="Google account email is not verified.",

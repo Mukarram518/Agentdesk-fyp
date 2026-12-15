@@ -4,6 +4,7 @@ import {
   DEFAULT_EMBED_CONFIG_TIMEOUT_MS,
   FRAME_ANCESTORS_NONE,
   buildFrameAncestorsCsp,
+  buildWidgetEmbedCsp,
   isValidWidgetUuid,
   parsePublicEmbedConfigResponse,
   resolveServerBackendBaseUrl,
@@ -28,7 +29,10 @@ function createDeniedWidgetResponse(sanitizedRequestHeaders: Headers): NextRespo
       headers: sanitizedRequestHeaders,
     },
   });
-  response.headers.set("Content-Security-Policy", FRAME_ANCESTORS_NONE);
+  response.headers.set(
+    "Content-Security-Policy",
+    buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE)
+  );
   response.headers.set("X-Frame-Options", "DENY");
   response.headers.set("Cache-Control", "no-store");
   return response;
@@ -43,7 +47,7 @@ function createAllowedWidgetResponse(
       headers: verifiedRequestHeaders,
     },
   });
-  response.headers.set("Content-Security-Policy", cspHeader);
+  response.headers.set("Content-Security-Policy", buildWidgetEmbedCsp(cspHeader));
   response.headers.delete("X-Frame-Options");
   response.headers.set("Cache-Control", "no-store");
   return response;

@@ -14,7 +14,6 @@ from app.core.config import Settings, get_settings
 from app.core.database import async_session_factory
 from app.core.exceptions import (
     AgentDeskException,
-    ServiceUnavailableError,
     VoiceDisabledError,
 )
 from app.core.logging import logger
@@ -49,7 +48,7 @@ from app.orchestrator.schemas import (
     LanguageCode,
 )
 from app.orchestrator.service import AIOrchestrator
-from app.providers.llm.schemas import ChatMessage, MessageRole as LLMMessageRole
+from app.providers.llm.schemas import ChatMessage
 from app.providers.stt import (
     STTConfig,
     STTProvider,
@@ -68,9 +67,11 @@ from app.repositories import (
     BusinessRepository,
     ConversationRepository,
     MessageRepository,
+    UserRepository,
     business_repository as default_business_repository,
     conversation_repository as default_conversation_repository,
     message_repository as default_message_repository,
+    user_repository as default_user_repository,
 )
 from app.schemas.voice import VoiceSessionCreateResponse
 from app.services.agent_config_service import (
@@ -291,6 +292,7 @@ class VoiceService:
         business_repo: Optional[BusinessRepository] = None,
         conversation_repo: Optional[ConversationRepository] = None,
         message_repo: Optional[MessageRepository] = None,
+        user_repo: Optional[UserRepository] = None,
         session_store: Optional[VoiceSessionStore] = None,
         orchestrator: Optional[AIOrchestrator] = None,
         stt_provider_factory: Optional[Callable[[Settings], STTProvider]] = None,
@@ -302,6 +304,7 @@ class VoiceService:
         self.business_repo = business_repo or default_business_repository
         self.conversation_repo = conversation_repo or default_conversation_repository
         self.message_repo = message_repo or default_message_repository
+        self.user_repo = user_repo or default_user_repository
         self.session_store = session_store or default_voice_session_store
         self.orchestrator = orchestrator
         self.stt_provider_factory = stt_provider_factory
@@ -379,13 +382,15 @@ class VoiceService:
 
         session_id = uuid.uuid4()
         max_duration = int(getattr(settings, "VOICE_WS_MAX_DURATION_SECONDS", 600))
+        token_expire_seconds = int(getattr(settings, "VOICE_WS_TOKEN_EXPIRE_SECONDS", 120))
+        initial_slot_ttl = max(30, token_expire_seconds + 30)
         max_concurrent = int(getattr(settings, "VOICE_WS_MAX_CONCURRENT_SESSIONS_PER_BUSINESS", 5))
 
         slot_acquired = await self.session_store.acquire_concurrent_slot(
             business_id=business_id,
             session_id=session_id,
             max_concurrent=max_concurrent,
-            ttl_seconds=max_duration,
+            ttl_seconds=initial_slot_ttl,
             redis_client=redis_client,
         )
         if not slot_acquired:
@@ -480,38 +485,57 @@ class VoiceService:
         if not jti_fresh:
             raise VoiceSessionAuthError("Voice WebSocket token has already been used.")
 
-        async with self.session_factory() as db:
-            business = await self.business_repo.get_by_id(db, payload.business_id)
-            if business is None or not business.is_active:
-                raise VoiceSessionAuthError("Business account is inactive or unavailable.")
+        try:
+            async with self.session_factory() as db:
+                business = await self.business_repo.get_by_id(db, payload.business_id)
+                if business is None or not business.is_active:
+                    raise VoiceSessionAuthError("Business account is inactive or unavailable.")
 
-            membership = await self.business_repo.get_membership(
-                db,
+                user = await self.user_repo.get_by_id(db, payload.user_id)
+                if user is None or not user.is_active:
+                    raise VoiceSessionAuthError("User account is inactive or unavailable.")
+
+                membership = await self.business_repo.get_membership(
+                    db,
+                    business_id=payload.business_id,
+                    user_id=payload.user_id,
+                )
+                if membership is None or membership.role != "owner":
+                    raise VoiceSessionAuthError("User is not authorized for this business voice session.")
+
+                config = await self.validate_voice_session_creation(db, business_id=payload.business_id)
+                conversation = await self.conversation_repo.get_by_id(
+                    db,
+                    business_id=payload.business_id,
+                    conversation_id=payload.conversation_id,
+                )
+                if (
+                    conversation is None
+                    or conversation.channel != ConversationChannel.VOICE.value
+                    or conversation.status != ConversationStatus.ACTIVE.value
+                ):
+                    raise VoiceSessionAuthError("Voice conversation is closed or unavailable.")
+
+            max_duration = int(getattr(settings, "VOICE_WS_MAX_DURATION_SECONDS", 600))
+            await self.session_store.refresh_concurrent_slot(
                 business_id=payload.business_id,
-                user_id=payload.user_id,
+                session_id=payload.session_id,
+                ttl_seconds=max_duration,
+                redis_client=redis_client,
             )
-            if membership is None or membership.role != "owner":
-                raise VoiceSessionAuthError("User is not authorized for this business voice session.")
-
-            config = await self.validate_voice_session_creation(db, business_id=payload.business_id)
-            conversation = await self.conversation_repo.get_by_id(
-                db,
+            await self.session_store.update_session_state(
+                payload.session_id,
+                connection_status="connected",
+                ttl_seconds=max_duration,
+                redis_client=redis_client,
+            )
+        except Exception:
+            await self.session_store.release_session(
                 business_id=payload.business_id,
-                conversation_id=payload.conversation_id,
+                session_id=payload.session_id,
+                redis_client=redis_client,
             )
-            if (
-                conversation is None
-                or conversation.channel != ConversationChannel.VOICE.value
-                or conversation.status != ConversationStatus.ACTIVE.value
-            ):
-                raise VoiceSessionAuthError("Voice conversation is closed or unavailable.")
-
-        await self.session_store.update_session_state(
-            payload.session_id,
-            connection_status="connected",
-            ttl_seconds=int(getattr(settings, "VOICE_WS_MAX_DURATION_SECONDS", 600)),
-            redis_client=redis_client,
-        )
+            raise
 
         lang_priority = (
             list(config.language_priority)

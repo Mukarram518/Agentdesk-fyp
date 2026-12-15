@@ -17,8 +17,7 @@ Security guarantees:
 import logging
 from datetime import datetime, timezone, timedelta
 from typing import Optional
-import uuid
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import get_current_user
@@ -34,7 +33,6 @@ from app.core.exceptions import ChatDisabledError, ServiceUnavailableError
 from app.core.rate_limit import (
     enforce_chat_message_rate_limit,
     enforce_preview_token_rate_limit,
-    enforce_public_widget_embed_config_rate_limit,
     enforce_public_widget_session_rate_limit,
 )
 from app.core.widget_auth import (
@@ -50,7 +48,6 @@ from app.schemas.chat import (
     ChatMessageResponse,
     ChatPreviewTokenRequest,
     ChatPreviewTokenResponse,
-    PublicWidgetEmbedConfigResponse,
     PublicWidgetSessionRequest,
     PublicWidgetSessionResponse,
 )
@@ -59,6 +56,7 @@ from app.services.chat_service import (
     ChatLeaseLostError,
     ChatLockTimeoutError,
     ChatService,
+    ChatTurnLimitExceededError,
     chat_service,
     ConversationNotFoundError,
     WidgetBusinessNotFoundError,
@@ -257,10 +255,12 @@ async def create_public_widget_session(
         )
 
     try:
+        previous_token = request.headers.get("X-Widget-Token")
         return await service.create_public_widget_session(
             db=db,
             public_widget_id=payload.public_widget_id,
             origin=normalized_origin,
+            previous_token=previous_token,
         )
     except WidgetBusinessNotFoundError as exc:
         raise HTTPException(
@@ -285,59 +285,6 @@ async def create_public_widget_session(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="An unexpected error occurred while creating the widget session.",
-        ) from exc
-
-
-# =====================================================================
-# Public Widget Embed Configuration Endpoint (Phase 7B.1.1)
-# =====================================================================
-
-
-@router.get(
-    "/widget/embed-config",
-    response_model=PublicWidgetEmbedConfigResponse,
-    status_code=status.HTTP_200_OK,
-    summary="Get sanitized public widget configuration for hosted iframe & CSP",
-)
-async def get_public_widget_embed_config(
-    request: Request,
-    public_widget_id: uuid.UUID = Query(
-        ...,
-        description="Non-secret public widget UUID identifying the target business widget.",
-    ),
-    db: AsyncSession = Depends(get_db),
-    service: ChatService = Depends(lambda: chat_service),
-) -> PublicWidgetEmbedConfigResponse:
-    """Returns sanitized public configuration for a widget identifier.
-
-    Security Guarantees:
-    - Enforces atomic Redis rate limits (client IP 60/60s, widget 120/60s) before DB lookup.
-    - Fails closed with sanitized HTTP 503 + Retry-After: 5 if Redis is unavailable.
-    - Resolves active business strictly via public_widget_id (HTTP 404 when missing/inactive).
-    - Never exposes business_id, public_widget_id, widget_token_version, secrets, or owner data.
-    """
-    await enforce_public_widget_embed_config_rate_limit(
-        request=request,
-        public_widget_id=public_widget_id,
-    )
-
-    try:
-        return await service.get_public_embed_config(
-            db=db,
-            public_widget_id=public_widget_id,
-        )
-    except WidgetBusinessNotFoundError as exc:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail=str(exc.message or "Widget not found or inactive."),
-        ) from exc
-    except HTTPException:
-        raise
-    except Exception as exc:
-        logger.error(f"Unexpected error retrieving public widget embed config: {exc}", exc_info=True)
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="An unexpected error occurred while retrieving widget configuration.",
         ) from exc
 
 
@@ -384,6 +331,11 @@ async def send_chat_message(
     )
 
     try:
+        owner_key = (
+            f"preview:{verified_user_id}"
+            if widget_context.payload.is_preview
+            else f"widget:{widget_context.payload.visitor_session_id or widget_context.payload.jti}"
+        )
         arq_pool = getattr(request.app.state, "arq_pool", None)
         response = await service.handle_chat_turn(
             db=db,
@@ -392,8 +344,14 @@ async def send_chat_message(
             business=business,
             user_id=verified_user_id,
             arq_pool=arq_pool,
+            owner_key=owner_key,
         )
         return response
+    except ChatTurnLimitExceededError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc.message),
+        ) from exc
     except ChatDisabledError as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

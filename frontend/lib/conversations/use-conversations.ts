@@ -14,6 +14,7 @@ import type {
   ConversationSummary,
 } from "@/types/conversations";
 import { apiClient, type ApiClient } from "@/lib/api/client";
+import { registerSessionCacheCleaner } from "@/lib/auth/session-cleanup";
 import { BusinessContext } from "@/lib/business/BusinessContext";
 import {
   buildConversationDetailQueryKey,
@@ -30,6 +31,16 @@ const sharedStoresByClient = new WeakMap<
   ApiClient,
   Map<string, ConversationStore>
 >();
+
+registerSessionCacheCleaner((client) => {
+  const byBiz = sharedStoresByClient.get(client);
+  if (!byBiz) return;
+  for (const store of byBiz.values()) {
+    store.reset();
+  }
+  byBiz.clear();
+  sharedStoresByClient.delete(client);
+});
 
 export function getSharedConversationStore(
   client: ApiClient = apiClient,

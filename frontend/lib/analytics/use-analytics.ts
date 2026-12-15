@@ -13,6 +13,7 @@ import type {
   AnalyticsDateRangeParams,
 } from "@/types/analytics";
 import { apiClient, type ApiClient } from "@/lib/api/client";
+import { registerSessionCacheCleaner } from "@/lib/auth/session-cleanup";
 import { BusinessContext } from "@/lib/business/BusinessContext";
 import {
   AnalyticsStore,
@@ -26,6 +27,16 @@ const sharedStoresByClient = new WeakMap<
   ApiClient,
   Map<string, AnalyticsStore>
 >();
+
+registerSessionCacheCleaner((client) => {
+  const byBiz = sharedStoresByClient.get(client);
+  if (!byBiz) return;
+  for (const store of byBiz.values()) {
+    store.reset();
+  }
+  byBiz.clear();
+  sharedStoresByClient.delete(client);
+});
 
 export function getSharedAnalyticsStore(
   client: ApiClient = apiClient,

@@ -1,7 +1,7 @@
 """AI Orchestrator service coordinating routing, context building, and LLM inference."""
 
+import inspect
 import json
-import logging
 import re
 from typing import Any, Dict, List, Optional, Set
 import uuid
@@ -16,10 +16,8 @@ from app.models.business import Business
 from app.orchestrator.context import ContextBuilder, OrchestratorContext
 from app.orchestrator.language import detect_language
 from app.orchestrator.routing import (
-    detect_intent,
     detect_intent_with_context,
     resolve_agent,
-    select_agent,
 )
 from app.orchestrator.schemas import (
     AgentConfig,
@@ -52,7 +50,6 @@ from app.services.booking_confirmation import (
     format_proposal_prompt_for_language,
 )
 from app.tools import (
-    BaseTool,
     ToolExecutionContext,
     ToolRegistry,
     ToolResult,
@@ -451,6 +448,13 @@ class AIOrchestrator:
 
         while iteration < self.max_tool_iterations:
             tools_for_step = active_tool_definitions if not tool_limit_reached else None
+            in_tx = getattr(db, "in_transaction", None)
+            if db is not None and callable(in_tx) and in_tx() is True:
+                commit_fn = getattr(db, "commit", None)
+                if callable(commit_fn):
+                    res = commit_fn()
+                    if inspect.isawaitable(res):
+                        await res
             try:
                 response: LLMResponse = await provider.generate(
                     messages=conversation_messages,
@@ -844,7 +848,12 @@ class AIOrchestrator:
                         if isinstance(tool_result.data, dict)
                         else None
                     )
-                    if effective_config.chat_enabled and tool_result.success and appointment_id:
+                    channel_enabled = (
+                        effective_config.voice_enabled
+                        if turn_input.channel == ChannelType.VOICE
+                        else effective_config.chat_enabled
+                    )
+                    if channel_enabled and tool_result.success and appointment_id:
                         confirmed_booking_action = True
                         latest_staged_proposal = None
                     else:
@@ -975,12 +984,18 @@ class AIOrchestrator:
         if not booking_action_confirmed and _contains_unconfirmed_booking_action_claim(
             final_response_text
         ):
+            channel_enabled = (
+                effective_config.voice_enabled
+                if turn_input.channel == ChannelType.VOICE
+                else effective_config.chat_enabled
+            )
             logger.warning(
                 "Replacing unconfirmed booking/reschedule/cancel claim in response "
-                "(business_id=%s, agent=%s, chat_enabled=%s, had_failed_booking_tool=%s)",
+                "(business_id=%s, agent=%s, channel=%s, channel_enabled=%s, had_failed_booking_tool=%s)",
                 business_id,
                 agent.value,
-                effective_config.chat_enabled,
+                turn_input.channel.value,
+                channel_enabled,
                 had_failed_booking_tool,
             )
             final_response_text = UNCONFIRMED_BOOKING_FAILED_RESPONSES.get(

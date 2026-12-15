@@ -3,6 +3,7 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
 import type { AuthUser, LoginPayload, RegisterPayload } from "@/types/auth";
 import { apiClient } from "@/lib/api/client";
+import { clearAllSessionCaches } from "./session-cleanup";
 
 interface AuthContextType {
   user: AuthUser | null;
@@ -36,6 +37,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       }
     } catch {
       // 401 or network failure indicates unauthenticated session
+      clearAllSessionCaches(apiClient);
       if (isMountedRef.current) {
         setUser(null);
       }
@@ -87,11 +89,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   const logout = async () => {
     setIsLoading(true);
+    clearAllSessionCaches(apiClient);
     try {
       await apiClient.logout();
     } catch {
       // Even if network fails, clear local user state
     } finally {
+      clearAllSessionCaches(apiClient);
       setUser(null);
       setIsLoading(false);
     }

@@ -9,6 +9,7 @@ from docx.opc.exceptions import OpcError, PackageNotFoundError
 from docx.table import Table
 from docx.text.paragraph import Paragraph
 
+from app.core.upload_validation import UploadValidationError, validate_docx_zip_package
 from app.services.document_extractor.base import (
     CorruptedDocumentError,
     EmptyDocumentError,
@@ -17,6 +18,8 @@ from app.services.document_extractor.base import (
     NoExtractableTextError,
 )
 from app.services.document_extractor.normalizer import normalize_extracted_text
+
+MAX_DOCX_EXTRACTED_CHARS: int = 5_000_000
 
 
 def extract_text_from_docx(data: bytes) -> ExtractedDocument:
@@ -49,7 +52,13 @@ def extract_text_from_docx(data: bytes) -> ExtractedDocument:
     if len(data) == 0:
         raise EmptyDocumentError("DOCX file is empty (0 bytes).")
 
-    stream = io.BytesIO(data)
+    raw_bytes = bytes(data)
+    try:
+        validate_docx_zip_package(raw_bytes)
+    except UploadValidationError as exc:
+        raise CorruptedDocumentError(exc.message) from None
+
+    stream = io.BytesIO(raw_bytes)
 
     try:
         doc = docx.Document(stream)
@@ -60,6 +69,15 @@ def extract_text_from_docx(data: bytes) -> ExtractedDocument:
 
     blocks: List[str] = []
     has_tables = False
+    total_chars = 0
+
+    def _track_chars(text: str) -> None:
+        nonlocal total_chars
+        total_chars += len(text)
+        if total_chars > MAX_DOCX_EXTRACTED_CHARS:
+            raise CorruptedDocumentError(
+                f"DOCX extracted text exceeds safety limit of {MAX_DOCX_EXTRACTED_CHARS} characters."
+            )
 
     try:
         body_elements = doc.element.body
@@ -72,6 +90,7 @@ def extract_text_from_docx(data: bytes) -> ExtractedDocument:
                 p = Paragraph(child, doc)
                 norm_p = normalize_extracted_text(p.text)
                 if norm_p:
+                    _track_chars(norm_p)
                     blocks.append(norm_p)
 
             # Check for table element (<w:tbl>)
@@ -83,13 +102,17 @@ def extract_text_from_docx(data: bytes) -> ExtractedDocument:
                     row_cells = [normalize_extracted_text(cell.text) for cell in row.cells]
                     # Only include row if at least one cell has text
                     if any(row_cells):
-                        table_rows.append(f"| {' | '.join(row_cells)} |")
+                        row_line = f"| {' | '.join(row_cells)} |"
+                        _track_chars(row_line)
+                        table_rows.append(row_line)
 
                 if table_rows:
                     has_tables = True
                     blocks.append("\n".join(table_rows))
 
-    except (KeyError, IndexError, ValueError, TypeError) as e:
+    except (EmptyDocumentError, NoExtractableTextError, CorruptedDocumentError):
+        raise
+    except (KeyError, IndexError, ValueError, TypeError):
         raise CorruptedDocumentError("DOCX body structure is corrupted or unreadable.") from None
 
     if not blocks:

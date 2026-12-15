@@ -18,15 +18,26 @@ from app.core.widget_auth import (
     verify_widget_token,
 )
 from app.models.business import Business
+from app.models.business_member import MemberRole
 from app.repositories.business_repository import business_repository
+from app.repositories.user_repository import user_repository
 
 
 def get_widget_token(request: Request) -> str:
-    """Extracts widget token from X-Widget-Token header, Bearer Authorization, or query param.
+    """Extracts widget token strictly from X-Widget-Token or Authorization: Bearer headers.
+
+    Rejects query-string tokens (HTTP 401).
 
     Raises:
-        HTTPException 401: If no widget token is present in the request.
+        HTTPException 401: If token is supplied in query params or missing from headers.
     """
+    if "widget_token" in request.query_params:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Widget token in query parameter is not allowed. Tokens must be sent via headers.",
+            headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+        )
+
     # 1. Primary: Dedicated X-Widget-Token header
     token = request.headers.get("X-Widget-Token")
     if token and token.strip():
@@ -41,11 +52,6 @@ def get_widget_token(request: Request) -> str:
             if bearer_token:
                 return bearer_token
 
-    # 3. Tertiary fallback: query param (useful for WebSocket handshake or iframe transport)
-    query_token = request.query_params.get("widget_token")
-    if query_token and query_token.strip():
-        return query_token.strip()
-
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
         detail="Missing widget authentication token.",
@@ -54,32 +60,11 @@ def get_widget_token(request: Request) -> str:
 
 
 def get_widget_origin(request: Request) -> Optional[str]:
-    """Extracts and normalizes the request origin from Origin or Referer header.
-
-    Security rules:
-    - If the Origin header is present in the request, it MUST be valid. Never fall back
-      to Referer if Origin was supplied, preventing spoofed Referer bypass attacks.
-    - Only fall back to Referer when the Origin header is completely absent from the request.
-    """
-    if "Origin" in request.headers:
-        origin_header = request.headers.get("Origin")
-        if not origin_header or not origin_header.strip():
-            return None
-        return normalize_origin(origin_header)
-
-    referer_header = request.headers.get("Referer")
-    if referer_header and referer_header.strip():
-        try:
-            from urllib.parse import urlsplit
-
-            parsed = urlsplit(referer_header.strip())
-            if parsed.scheme and parsed.netloc:
-                origin_from_referer = f"{parsed.scheme}://{parsed.netloc}"
-                return normalize_origin(origin_from_referer)
-        except Exception:
-            pass
-
-    return None
+    """Extracts and normalizes the request origin strictly from the Origin header (no Referer fallback)."""
+    raw_origin = _extract_raw_origin_header(request)
+    if not raw_origin or not raw_origin.strip():
+        return None
+    return normalize_origin(raw_origin)
 
 
 async def get_verified_widget_payload(
@@ -192,6 +177,32 @@ async def get_verified_widget_business(
         )
 
     if payload.is_preview:
+        if payload.user_id is None:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Preview token is missing required user identity.",
+                headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+            )
+        preview_user = await user_repository.get_by_id(db, payload.user_id)
+        if preview_user is None or not preview_user.is_active:
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Preview user account is inactive or no longer valid.",
+                headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+            )
+        membership = await business_repository.get_membership(
+            db,
+            business_id=business.id,
+            user_id=payload.user_id,
+        )
+        if membership is None or membership.role not in (
+            MemberRole.OWNER.value,
+            MemberRole.ADMIN.value,
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="User is no longer authorized for chat preview.",
+            )
         candidate_origin = get_widget_origin(request)
         verify_business_origin(candidate_origin, business, is_preview=True)
         return business

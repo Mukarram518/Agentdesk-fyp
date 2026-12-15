@@ -14,14 +14,15 @@ from datetime import datetime, timezone, timedelta
 import hashlib
 import hmac
 import json
+import re
 import secrets
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Union
 from urllib.parse import urlsplit
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
-from app.core.config import get_settings
+from app.core.config import get_settings, unwrap_secret
 
 
 class WidgetSecurityError(Exception):
@@ -77,22 +78,27 @@ class WidgetTokenPayload(BaseModel):
         default=None,
         description="Authenticated dashboard user UUID for preview widget tokens.",
     )
+    visitor_session_id: Optional[str] = Field(
+        default=None,
+        description="Server-issued visitor session identifier for public widget tokens.",
+    )
 
 
 MIN_WIDGET_SECRET_LENGTH = 32
+_SID_PATTERN = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 
 
-def _validate_signing_secret(secret: Optional[str]) -> str:
+def _validate_signing_secret(secret: Optional[Union[str, SecretStr]]) -> str:
     """Validates presence and minimum entropy of the widget signing secret."""
     settings = get_settings()
-    signing_secret = secret if secret is not None else settings.WIDGET_TOKEN_SECRET
+    raw_secret = secret if secret is not None else settings.WIDGET_TOKEN_SECRET
+    stripped = unwrap_secret(raw_secret)
 
-    if not signing_secret or not signing_secret.strip():
+    if not stripped:
         raise WidgetTokenConfigurationError(
             "Widget signing secret is required but not configured. Set WIDGET_TOKEN_SECRET."
         )
 
-    stripped = signing_secret.strip()
     if len(stripped) < MIN_WIDGET_SECRET_LENGTH:
         raise WidgetTokenConfigurationError(
             f"Widget signing secret is too weak (length {len(stripped)}). "
@@ -122,6 +128,7 @@ def generate_widget_token(
     origin: Optional[str] = None,
     token_version: Optional[int] = None,
     user_id: Optional[uuid.UUID] = None,
+    visitor_session_id: Optional[str] = None,
 ) -> str:
     """Generates a cryptographically signed HMAC-SHA256 JWT widget token.
 
@@ -158,11 +165,16 @@ def generate_widget_token(
 
     normalized_origin: Optional[str] = None
     validated_user_id: Optional[uuid.UUID] = None
+    effective_visitor_sid: Optional[str] = None
 
     if is_preview:
         if origin is not None or token_version is not None:
             raise WidgetTokenError(
                 "Preview widget tokens must not include 'origin' or 'token_version' claims."
+            )
+        if visitor_session_id is not None:
+            raise WidgetTokenError(
+                "Preview widget tokens must not include a 'visitor_session_id' claim."
             )
         if user_id is not None:
             if not isinstance(user_id, uuid.UUID):
@@ -190,6 +202,16 @@ def generate_widget_token(
             raise WidgetTokenError(
                 "Public widget tokens require a positive integer 'token_version' claim."
             )
+        if visitor_session_id is not None:
+            if not isinstance(visitor_session_id, str) or not _SID_PATTERN.fullmatch(
+                visitor_session_id.strip()
+            ):
+                raise WidgetTokenError(
+                    "Invalid 'visitor_session_id' format for public widget token."
+                )
+            effective_visitor_sid = visitor_session_id.strip()
+        else:
+            effective_visitor_sid = secrets.token_hex(16)
 
     now = issued_at or datetime.now(timezone.utc)
     exp = now + timedelta(minutes=validity_minutes)
@@ -210,6 +232,7 @@ def generate_widget_token(
     else:
         payload["origin"] = normalized_origin
         payload["token_version"] = token_version
+        payload["sid"] = effective_visitor_sid
 
     header_bytes = json.dumps(header, separators=(",", ":"), sort_keys=True).encode("utf-8")
     payload_bytes = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -251,7 +274,6 @@ def verify_widget_token(
         WidgetTokenInvalidSignatureError: If signature verification fails.
         WidgetTokenExpiredError: If token has expired.
     """
-    settings = get_settings()
     signing_secret = _validate_signing_secret(secret)
 
     if not token or not isinstance(token, str):
@@ -264,29 +286,42 @@ def verify_widget_token(
         )
 
     header_b64, payload_b64, sig_b64 = parts
+    for seg in (header_b64, payload_b64, sig_b64):
+        if not seg or "=" in seg:
+            raise WidgetTokenError("Malformed widget token segment encoding.")
+        try:
+            seg.encode("ascii")
+        except UnicodeEncodeError as e:
+            raise WidgetTokenError("Malformed widget token non-ASCII segment encoding.") from e
 
-    # 1. Decode signature
+    # 1. Decode signature and enforce canonical unpadded base64url
     try:
         actual_sig = _b64url_decode(sig_b64)
     except Exception as e:
         raise WidgetTokenError(f"Malformed widget token signature encoding: {e}") from e
 
-    # 2. Verify signature with constant-time equality check
+    # 2. Verify signature with constant-time equality check (digest and canonical encoding)
     signing_input = f"{header_b64}.{payload_b64}".encode("ascii")
     expected_sig = hmac.new(
         signing_secret.encode("utf-8"),
         signing_input,
         hashlib.sha256,
     ).digest()
+    expected_sig_b64 = _b64url_encode(expected_sig)
 
-    if not hmac.compare_digest(actual_sig, expected_sig):
+    if not (
+        hmac.compare_digest(actual_sig, expected_sig)
+        and hmac.compare_digest(sig_b64.encode("ascii"), expected_sig_b64.encode("ascii"))
+    ):
         raise WidgetTokenInvalidSignatureError(
             "Invalid widget token signature. Token may have been tampered with or signed with a different key."
         )
 
-    # 3. Decode and validate header
+    # 3. Decode and validate header with canonical base64url check
     try:
         header_bytes = _b64url_decode(header_b64)
+        if _b64url_encode(header_bytes) != header_b64:
+            raise ValueError("non-canonical header encoding")
         header = json.loads(header_bytes.decode("utf-8"))
     except Exception as e:
         raise WidgetTokenError(f"Malformed widget token header: {e}") from e
@@ -294,9 +329,11 @@ def verify_widget_token(
     if not isinstance(header, dict) or header.get("alg") != "HS256" or header.get("typ") != "JWT" or len(header) != 2:
         raise WidgetTokenError("Invalid token header. Only HS256 JWT tokens with standard header are supported.")
 
-    # 4. Decode and validate payload
+    # 4. Decode and validate payload with canonical base64url check
     try:
         payload_bytes = _b64url_decode(payload_b64)
+        if _b64url_encode(payload_bytes) != payload_b64:
+            raise ValueError("non-canonical payload encoding")
         payload = json.loads(payload_bytes.decode("utf-8"))
     except Exception as e:
         raise WidgetTokenError(f"Malformed widget token payload: {e}") from e
@@ -367,6 +404,7 @@ def verify_widget_token(
     verified_origin: Optional[str] = None
     verified_token_version: Optional[int] = None
     verified_user_id: Optional[uuid.UUID] = None
+    verified_visitor_sid: Optional[str] = None
 
     if is_preview:
         if payload.get("origin") is not None:
@@ -376,6 +414,10 @@ def verify_widget_token(
         if payload.get("token_version") is not None:
             raise WidgetTokenError(
                 "Preview widget tokens must not contain a 'token_version' claim."
+            )
+        if payload.get("sid") is not None:
+            raise WidgetTokenError(
+                "Preview widget tokens must not contain a 'sid' claim."
             )
         raw_user_id = payload.get("user_id")
         if raw_user_id is not None:
@@ -413,6 +455,14 @@ def verify_widget_token(
             )
         verified_token_version = raw_token_version
 
+        raw_sid = payload.get("sid")
+        if raw_sid is not None:
+            if not isinstance(raw_sid, str) or not _SID_PATTERN.fullmatch(raw_sid):
+                raise WidgetTokenError(
+                    "Invalid 'sid' claim in public widget token."
+                )
+            verified_visitor_sid = raw_sid
+
     return WidgetTokenPayload(
         business_id=business_id,
         issued_at=datetime.fromtimestamp(iat_ts, tz=timezone.utc),
@@ -423,7 +473,40 @@ def verify_widget_token(
         origin=verified_origin,
         token_version=verified_token_version,
         user_id=verified_user_id,
+        visitor_session_id=verified_visitor_sid,
     )
+
+
+def verify_widget_token_for_refresh(
+    token: str,
+    *,
+    max_expired_seconds: int = 86400,
+    secret: Optional[str] = None,
+    current_time: Optional[datetime] = None,
+) -> Optional[WidgetTokenPayload]:
+    """Verifies a public widget token for session refresh, tolerating recently expired tokens.
+
+    Returns the verified WidgetTokenPayload when valid (excluding future iat or preview tokens),
+    or None if invalid/expired beyond max_expired_seconds.
+    """
+    now = current_time or datetime.now(timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    try:
+        payload = verify_widget_token(
+            token,
+            secret=secret,
+            leeway_seconds=max_expired_seconds,
+            current_time=now,
+        )
+    except WidgetSecurityError:
+        return None
+
+    if payload.is_preview:
+        return None
+    if payload.issued_at > now + timedelta(seconds=10):
+        return None
+    return payload
 
 
 def normalize_origin(origin: Optional[str]) -> Optional[str]:

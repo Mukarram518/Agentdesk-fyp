@@ -11,6 +11,10 @@ from app.api.dependencies.business import (
     require_business_owner,
 )
 from app.core.database import get_db
+from app.core.rate_limit import (
+    enforce_business_create_rate_limit,
+    enforce_business_mutation_rate_limit,
+)
 from app.models.business import Business
 from app.models.business_member import BusinessMember
 from app.models.user import User
@@ -48,6 +52,7 @@ async def create_business(
     - Slug collision results in a 409 Conflict.
     - Business and owner membership are committed atomically.
     """
+    await enforce_business_create_rate_limit(user.id)
     business, membership = await business_service.create_business_for_user(
         db=db,
         user=user,
@@ -131,7 +136,8 @@ async def update_current_business_widget_origins_put(
     db: AsyncSession = Depends(get_db),
 ) -> BusinessWidgetSettingsResponse:
     """Validates, normalizes, and updates allowed_origins for the authenticated owner's business."""
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_business_mutation_rate_limit(membership.user_id, business.id)
     updated = await business_service.update_allowed_origins(
         db=db,
         business_id=business.id,
@@ -152,7 +158,8 @@ async def update_current_business_widget_origins_patch(
     db: AsyncSession = Depends(get_db),
 ) -> BusinessWidgetSettingsResponse:
     """Validates, normalizes, and updates allowed_origins for the authenticated owner's business."""
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_business_mutation_rate_limit(membership.user_id, business.id)
     updated = await business_service.update_allowed_origins(
         db=db,
         business_id=business.id,
@@ -174,7 +181,8 @@ async def rotate_current_business_public_widget_id(
 ) -> BusinessWidgetRotateResponse:
     """Rotates public_widget_id and increments widget_token_version transactionally."""
     _ = payload  # Validated via strict schema (rejects injected fields like business_id)
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_business_mutation_rate_limit(membership.user_id, business.id)
     rotated = await business_service.rotate_public_widget_id(db, business_id=business.id)
     return BusinessWidgetRotateResponse.from_orm_business(rotated)
 
@@ -207,7 +215,8 @@ async def update_current_business_booking_settings(
     db: AsyncSession = Depends(get_db),
 ) -> BusinessBookingSettingsResponse:
     """Updates timezone, operating hours, and/or default duration for the owner's business."""
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_business_mutation_rate_limit(membership.user_id, business.id)
     updated = await business_service.update_booking_settings(
         db,
         business_id=business.id,

@@ -10,7 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.logging import logger
-from app.core.rate_limit import enforce_whatsapp_webhook_rate_limit
+from app.core.rate_limit import (
+    enforce_whatsapp_webhook_rate_limit,
+    enforce_whatsapp_webhook_verify_rate_limit,
+)
 from app.core.whatsapp_security import (
     WHATSAPP_SIGNATURE_HEADER,
     read_bounded_raw_body,
@@ -36,11 +39,13 @@ router = APIRouter()
     summary="Meta WhatsApp webhook verification endpoint",
 )
 async def verify_whatsapp_webhook(
+    request: Request,
     hub_mode: Optional[str] = Query(default=None, alias="hub.mode"),
     hub_verify_token: Optional[str] = Query(default=None, alias="hub.verify_token"),
     hub_challenge: Optional[str] = Query(default=None, alias="hub.challenge"),
 ) -> PlainTextResponse:
     """Validate Meta `hub.mode` and `hub.verify_token` and echo `hub.challenge`."""
+    await enforce_whatsapp_webhook_verify_rate_limit(request)
     challenge = verify_whatsapp_challenge(
         mode=hub_mode,
         verify_token=hub_verify_token,

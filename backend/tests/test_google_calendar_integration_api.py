@@ -4,7 +4,7 @@ import base64
 from datetime import datetime, timedelta, timezone
 import logging
 import os
-from typing import Dict, List, Tuple
+from typing import List, Tuple
 from urllib.parse import parse_qs, urlparse
 import uuid
 
@@ -590,9 +590,10 @@ async def test_oauth_callback_rejects_mismatch_missing_refresh_denied_consent_an
             )
             await db.commit()
 
-        # Call callback without session header (simulating external browser redirect); DB owner check must reject
+        # Demoted member calling callback with their active session must be rejected by DB owner check
         demoted_res = await async_client.get(
-            f"/api/v1/integrations/google-calendar/callback?code=authcode&state={state4}"
+            f"/api/v1/integrations/google-calendar/callback?code=authcode&state={state4}",
+            headers=headers_a,
         )
         assert demoted_res.status_code == 403
 

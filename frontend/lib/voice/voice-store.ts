@@ -588,6 +588,25 @@ export class VoiceStore {
     }
   }
 
+  /**
+   * Fully resets the voice session store and wipes transcript/session state (used on logout).
+   */
+  resetSession(): void {
+    this.tenantEpoch += 1;
+    this.suppressAudioSend = true;
+    this.isStartingSpeaking = false;
+    this.isStoppingSpeaking = false;
+    this.autoListenBlocked = false;
+    this.hasRecoverableTurnError = false;
+    this.resetTurnCaptureTracking();
+    this.teardownMediaAndSocket();
+    this.businessId = null;
+    this.state = { ...INITIAL_VOICE_STATE };
+    for (const listener of this.listeners) {
+      listener();
+    }
+  }
+
   setSelectedLanguage(language: VoiceLanguage | "auto"): void {
     this.updateState({ selectedLanguage: language });
   }

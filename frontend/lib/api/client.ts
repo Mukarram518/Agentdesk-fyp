@@ -334,6 +334,18 @@ export class ApiClient {
       headers.set("Accept", "application/json");
     }
 
+    const upperMethod = method.toUpperCase();
+    if (
+      credentials === "include" &&
+      (upperMethod === "POST" ||
+        upperMethod === "PUT" ||
+        upperMethod === "PATCH" ||
+        upperMethod === "DELETE") &&
+      !headers.has("X-Requested-With")
+    ) {
+      headers.set("X-Requested-With", "XMLHttpRequest");
+    }
+
     let serializedBody: BodyInit | undefined;
     if (body !== undefined && body !== null) {
       if (typeof body === "string" || body instanceof FormData || body instanceof Blob) {

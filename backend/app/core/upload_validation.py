@@ -12,18 +12,35 @@ Enforces:
 
 from dataclasses import dataclass
 import io
-from pathlib import Path
 import re
-from typing import Optional, Set, Tuple, Union
+from typing import Optional, Set, Union
 import uuid
 import zipfile
+import zlib
 
 from app.core.exceptions import AgentDeskException
 
 # Constants
 MAX_FILE_SIZE_BYTES: int = 5 * 1024 * 1024  # 5 MB
 MAX_DOCX_UNCOMPRESSED_BYTES: int = 50 * 1024 * 1024  # 50 MB safety limit for uncompressed DOCX
+MAX_DOCX_MEMBER_BYTES: int = 25 * 1024 * 1024  # 25 MB per-entry decompressed ceiling
 MAX_DOCX_ENTRIES: int = 1000  # Maximum file count inside zip archive
+MAX_DOCX_COMPRESSION_RATIO: float = 250.0  # Maximum uncompressed/compressed ratio for non-tiny entries
+DOCX_RATIO_MIN_BYTES: int = 128 * 1024  # Enforce ratio check once decompressed size exceeds 128 KB
+MAX_FILENAME_LENGTH: int = 255
+_BIDI_CONTROL_CHARS: frozenset[str] = frozenset({
+    "\u200e",
+    "\u200f",
+    "\u202a",
+    "\u202b",
+    "\u202c",
+    "\u202d",
+    "\u202e",
+    "\u2066",
+    "\u2067",
+    "\u2068",
+    "\u2069",
+})
 
 MIME_PDF: str = "application/pdf"
 MIME_DOCX: str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
@@ -64,32 +81,123 @@ class ValidatedUpload:
     size_bytes: int
 
 
-def _validate_docx_zip_structure(data: bytes) -> None:
-    """Verifies that byte data is a legitimate DOCX OpenXML package and not a zip bomb or executable."""
+def sanitize_uploaded_filename(filename: str) -> str:
+    """Sanitizes a client-supplied filename and rejects path traversal or unsafe control chars."""
+    if not isinstance(filename, str) or not filename.strip():
+        raise UploadValidationError("Filename cannot be empty.")
+
+    if "\x00" in filename:
+        raise UploadValidationError("Invalid filename: null bytes are not permitted.")
+
+    for ch in filename:
+        code = ord(ch)
+        if code < 32 or code == 127 or (128 <= code <= 159) or ch in _BIDI_CONTROL_CHARS:
+            raise UploadValidationError("Invalid filename: unsafe control characters are not permitted.")
+
+    raw_segments = re.split(r"[/\\]+", filename.strip())
+    if any(seg == ".." for seg in raw_segments):
+        raise UploadValidationError("Invalid filename: path traversal is not permitted.")
+
+    clean_filename = raw_segments[-1].strip() if raw_segments else ""
+    if not clean_filename or clean_filename in {".", ".."} or clean_filename.startswith("."):
+        raise UploadValidationError("Invalid filename.")
+
+    if len(clean_filename) > MAX_FILENAME_LENGTH:
+        if "." in clean_filename:
+            stem, ext = clean_filename.rsplit(".", 1)
+            max_stem_len = MAX_FILENAME_LENGTH - len(ext) - 1
+            if max_stem_len <= 0:
+                raise UploadValidationError("Invalid filename.")
+            truncated_stem = stem[:max_stem_len].rstrip(". ")
+            if not truncated_stem:
+                raise UploadValidationError("Invalid filename.")
+            clean_filename = f"{truncated_stem}.{ext}"
+        else:
+            clean_filename = clean_filename[:MAX_FILENAME_LENGTH]
+
+    return clean_filename
+
+
+def validate_docx_zip_package(data: bytes) -> None:
+    """Verifies DOCX ZIP integrity using bounded streaming decompression (never trusting headers alone)."""
+    compressed_archive_size = max(len(data), 1)
+    chunk_size = 65536
+
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as zf:
-            # Check for zip bomb / malicious archive attributes
             infolist = zf.infolist()
+            if not infolist:
+                raise UploadValidationError("Invalid DOCX: archive contains no entries.")
             if len(infolist) > MAX_DOCX_ENTRIES:
                 raise UploadValidationError(
                     f"Invalid DOCX: archive contains too many files ({len(infolist)} > {MAX_DOCX_ENTRIES})."
                 )
 
-            total_uncompressed = 0
-            names = set()
+            total_decompressed = 0
+            names: Set[str] = set()
 
             for info in infolist:
-                # Check path traversal inside zip archive
-                if info.filename.startswith("/") or info.filename.startswith("\\") or ".." in info.filename:
+                member_name = info.filename
+                if (
+                    not member_name
+                    or "\x00" in member_name
+                    or member_name.startswith("/")
+                    or member_name.startswith("\\")
+                    or ":" in member_name
+                    or "\\" in member_name
+                    or ".." in member_name
+                ):
                     raise UploadValidationError("Invalid DOCX: archive contains unsafe file paths.")
 
-                total_uncompressed += info.file_size
-                if total_uncompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
+                if info.file_size > MAX_DOCX_MEMBER_BYTES:
                     raise UploadValidationError(
-                        f"Invalid DOCX: uncompressed size exceeds limit of {MAX_DOCX_UNCOMPRESSED_BYTES} bytes."
+                        f"Invalid DOCX: archive member exceeds limit of {MAX_DOCX_MEMBER_BYTES} bytes."
                     )
 
-                names.add(info.filename)
+                entry_decompressed = 0
+                compressed_entry_size = max(int(getattr(info, "compress_size", 0) or 0), 1)
+
+                with zf.open(info, "r") as member_stream:
+                    while True:
+                        chunk = member_stream.read(chunk_size)
+                        if not chunk:
+                            break
+                        chunk_len = len(chunk)
+                        entry_decompressed += chunk_len
+                        total_decompressed += chunk_len
+
+                        if entry_decompressed > MAX_DOCX_MEMBER_BYTES:
+                            raise UploadValidationError(
+                                f"Invalid DOCX: archive member exceeds limit of {MAX_DOCX_MEMBER_BYTES} bytes."
+                            )
+
+                        if total_decompressed > MAX_DOCX_UNCOMPRESSED_BYTES:
+                            raise UploadValidationError(
+                                f"Invalid DOCX: uncompressed size exceeds limit of {MAX_DOCX_UNCOMPRESSED_BYTES} bytes."
+                            )
+
+                        if (
+                            entry_decompressed > DOCX_RATIO_MIN_BYTES
+                            and (entry_decompressed / compressed_entry_size) > MAX_DOCX_COMPRESSION_RATIO
+                        ):
+                            raise UploadValidationError(
+                                "Invalid DOCX: archive compression ratio exceeds safety limit."
+                            )
+
+                        if (
+                            total_decompressed > DOCX_RATIO_MIN_BYTES
+                            and (total_decompressed / compressed_archive_size) > MAX_DOCX_COMPRESSION_RATIO
+                        ):
+                            raise UploadValidationError(
+                                "Invalid DOCX: archive compression ratio exceeds safety limit."
+                            )
+
+                if info.file_size != entry_decompressed:
+                    raise UploadValidationError(
+                        "Invalid DOCX: archive entry size mismatch."
+                    )
+
+                names.add(member_name)
 
             # OpenXML DOCX packages MUST contain [Content_Types].xml and word/document.xml
             if "[Content_Types].xml" not in names:
@@ -98,8 +206,15 @@ def _validate_docx_zip_structure(data: bytes) -> None:
             if "word/document.xml" not in names:
                 raise UploadValidationError("Invalid DOCX: missing 'word/document.xml' content stream.")
 
-    except zipfile.BadZipFile as e:
-        raise UploadValidationError(f"Invalid DOCX: corrupted or invalid ZIP archive: {str(e)}")
+    except UploadValidationError:
+        raise
+    except (zipfile.BadZipFile, zipfile.LargeZipFile, RuntimeError, zlib.error, EOFError, OSError):
+        raise UploadValidationError("Invalid DOCX: corrupted or invalid ZIP archive.")
+
+
+def _validate_docx_zip_structure(data: bytes) -> None:
+    """Backward-compatible wrapper for DOCX package verification."""
+    validate_docx_zip_package(data)
 
 
 def validate_upload(
@@ -135,12 +250,7 @@ def validate_upload(
         )
 
     # 2. Filename & Extension Validation
-    if not isinstance(filename, str) or not filename.strip():
-        raise UploadValidationError("Filename cannot be empty.")
-
-    clean_filename = Path(filename).name.strip()
-    if not clean_filename:
-        raise UploadValidationError("Invalid filename.")
+    clean_filename = sanitize_uploaded_filename(filename)
 
     # Extract extension (after final period)
     if "." not in clean_filename:

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.dependencies.business import require_business_owner
 from app.core.database import get_db
 from app.core.logging import logger
+from app.core.rate_limit import enforce_analytics_rate_limit
 from app.models.business import Business
 from app.models.business_member import BusinessMember
 from app.schemas.analytics import (
@@ -87,7 +88,8 @@ async def get_analytics_summary(
     db: AsyncSession = Depends(get_db),
 ) -> AnalyticsSummaryResponse:
     """Returns calls, chats, leads, bookings, and channel distribution for the owner's business."""
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_analytics_rate_limit(membership.user_id, business.id)
     try:
         return await analytics_service.get_summary(db, business=business, filters=filters)
     except HTTPException:
@@ -121,7 +123,8 @@ async def get_analytics_timeseries(
     db: AsyncSession = Depends(get_db),
 ) -> AnalyticsTimeseriesResponse:
     """Returns chronological daily counts grouped in the business timezone."""
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_analytics_rate_limit(membership.user_id, business.id)
     try:
         return await analytics_service.get_timeseries(db, business=business, filters=filters)
     except HTTPException:
@@ -155,7 +158,8 @@ async def get_analytics_intents(
     db: AsyncSession = Depends(get_db),
 ) -> AnalyticsIntentsResponse:
     """Returns top classified customer intents computed deterministically from stored turns."""
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_analytics_rate_limit(membership.user_id, business.id)
     try:
         return await analytics_service.get_intents(db, business=business, filters=filters)
     except HTTPException:

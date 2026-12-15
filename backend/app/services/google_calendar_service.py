@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import hmac
 import json
 import re
 import secrets
@@ -14,8 +16,13 @@ import httpx
 from redis.exceptions import RedisError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import Settings, get_settings
-from app.core.encryption import EncryptionConfigurationError, resolve_encryption_key
+from app.core.config import Settings, get_settings, unwrap_secret
+from app.core.encryption import (
+    EncryptionConfigurationError,
+    SecretEncryptionError,
+    decrypt_secret,
+    resolve_encryption_key,
+)
 from app.core.exceptions import AgentDeskException
 from app.core.logging import logger
 from app.core.redis import get_redis_client
@@ -50,6 +57,7 @@ from app.schemas.google_calendar import (
 GOOGLE_OAUTH_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
 GOOGLE_OAUTH_TOKEN_URL = "https://oauth2.googleapis.com/token"
 GOOGLE_OAUTH_USERINFO_URL = "https://www.googleapis.com/oauth2/v3/userinfo"
+GOOGLE_OAUTH_REVOKE_URL = "https://oauth2.googleapis.com/revoke"
 GOOGLE_CALENDAR_STATE_PREFIX = "gcal_oauth_state"
 GOOGLE_CALENDAR_STATE_TTL_SECONDS = 600  # 10 minutes
 _READ_ONLY_CALENDAR_ROLES = frozenset({"reader", "freeBusyReader"})
@@ -101,6 +109,14 @@ def _state_redis_key(raw_state: str) -> str:
     return f"{GOOGLE_CALENDAR_STATE_PREFIX}:{digest}"
 
 
+def _generate_pkce_pair() -> Tuple[str, str]:
+    """Generates RFC 7636 PKCE verifier and S256 challenge."""
+    code_verifier = secrets.token_urlsafe(64)
+    digest = hashlib.sha256(code_verifier.encode("ascii")).digest()
+    code_challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return code_verifier, code_challenge
+
+
 class GoogleCalendarService:
     """Service coordinating Google Calendar OAuth and per-business integration state."""
 
@@ -125,7 +141,7 @@ class GoogleCalendarService:
             ) from exc
 
         client_id = (getattr(app_settings, "GOOGLE_CLIENT_ID", None) or "").strip()
-        client_secret = (getattr(app_settings, "GOOGLE_CLIENT_SECRET", None) or "").strip()
+        client_secret = unwrap_secret(getattr(app_settings, "GOOGLE_CLIENT_SECRET", None))
         if not client_id or not client_secret:
             raise GoogleCalendarIntegrationError(
                 "Google Calendar OAuth client credentials are not configured on this server.",
@@ -158,6 +174,7 @@ class GoogleCalendarService:
         redirect_uri = self._validate_oauth_and_encryption_config(cfg)
 
         state = secrets.token_urlsafe(32)
+        code_verifier, code_challenge = _generate_pkce_pair()
         state_key = _state_redis_key(state)
         state_payload = json.dumps(
             {
@@ -165,6 +182,7 @@ class GoogleCalendarService:
                 "business_id": str(business_id),
                 "redirect_uri": redirect_uri,
                 "response_mode": response_mode,
+                "code_verifier": code_verifier,
             },
             separators=(",", ":"),
         )
@@ -190,6 +208,8 @@ class GoogleCalendarService:
             "response_type": "code",
             "scope": " ".join(GOOGLE_CALENDAR_OAUTH_SCOPES),
             "state": state,
+            "code_challenge": code_challenge,
+            "code_challenge_method": "S256",
             "access_type": "offline",
             "prompt": "select_account consent",
         }
@@ -253,6 +273,7 @@ class GoogleCalendarService:
         code: str,
         redirect_uri: str,
         app_settings: Settings,
+        code_verifier: Optional[str] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
     ) -> Tuple[str, str]:
         """Exchange OAuth authorization code for refresh_token and verified Google account email."""
@@ -262,17 +283,21 @@ class GoogleCalendarService:
         if effective_transport is not None:
             client_kwargs["transport"] = effective_transport
 
+        token_payload: Dict[str, str] = {
+            "client_id": app_settings.GOOGLE_CLIENT_ID.strip(),
+            "client_secret": unwrap_secret(app_settings.GOOGLE_CLIENT_SECRET),
+            "code": code,
+            "grant_type": "authorization_code",
+            "redirect_uri": redirect_uri,
+        }
+        if code_verifier:
+            token_payload["code_verifier"] = code_verifier
+
         try:
             async with httpx.AsyncClient(**client_kwargs) as client:
                 token_res = await client.post(
                     GOOGLE_OAUTH_TOKEN_URL,
-                    data={
-                        "client_id": app_settings.GOOGLE_CLIENT_ID.strip(),
-                        "client_secret": app_settings.GOOGLE_CLIENT_SECRET.strip(),
-                        "code": code,
-                        "grant_type": "authorization_code",
-                        "redirect_uri": redirect_uri,
-                    },
+                    data=token_payload,
                 )
         except httpx.TimeoutException as exc:
             logger.warning("Timed out exchanging Google Calendar OAuth code")
@@ -380,7 +405,7 @@ class GoogleCalendarService:
             )
 
         email = userinfo.get("email")
-        if userinfo.get("email_verified") is False:
+        if userinfo.get("email_verified") is not True:
             raise GoogleCalendarIntegrationError(
                 "Connected Google account email is not verified.",
                 status_code=400,
@@ -424,7 +449,9 @@ class GoogleCalendarService:
 
         stored_redirect_uri = state_data["redirect_uri"]
         configured_redirect_uri = (getattr(cfg, "GOOGLE_CALENDAR_REDIRECT_URI", None) or "").strip()
-        if not configured_redirect_uri or stored_redirect_uri != configured_redirect_uri:
+        if not configured_redirect_uri or not hmac.compare_digest(
+            stored_redirect_uri, configured_redirect_uri
+        ):
             raise GoogleCalendarIntegrationError(
                 "OAuth callback redirect URI mismatch.",
                 status_code=400,
@@ -432,11 +459,28 @@ class GoogleCalendarService:
                 response_mode=response_mode,
             )
 
-        if authenticated_user_id is not None and authenticated_user_id != stored_user_id:
+        if authenticated_user_id is None:
+            raise GoogleCalendarIntegrationError(
+                "An authenticated business owner session is required to complete Google Calendar connection.",
+                status_code=401,
+                error_code="authentication_required",
+                response_mode=response_mode,
+            )
+
+        if not hmac.compare_digest(str(authenticated_user_id), str(stored_user_id)):
             raise GoogleCalendarIntegrationError(
                 "OAuth state does not belong to the active user session.",
                 status_code=403,
                 error_code="state_user_mismatch",
+                response_mode=response_mode,
+            )
+
+        raw_verifier = state_data.get("code_verifier")
+        if not isinstance(raw_verifier, str) or not raw_verifier.strip():
+            raise GoogleCalendarIntegrationError(
+                "Malformed OAuth PKCE state payload.",
+                status_code=400,
+                error_code="invalid_state",
                 response_mode=response_mode,
             )
 
@@ -490,6 +534,7 @@ class GoogleCalendarService:
                 code=code.strip(),
                 redirect_uri=redirect_uri,
                 app_settings=cfg,
+                code_verifier=raw_verifier.strip(),
                 transport=transport,
             )
         except GoogleCalendarIntegrationError as exc:
@@ -743,13 +788,86 @@ class GoogleCalendarService:
             selected_calendar_name=matched.summary,
         )
 
+    async def _revoke_refresh_token_upstream(
+        self,
+        *,
+        refresh_token: str,
+        app_settings: Settings,
+        transport: Optional[httpx.AsyncBaseTransport] = None,
+    ) -> bool:
+        """Best-effort upstream OAuth revocation without logging tokens or response bodies."""
+        timeout_seconds = float(getattr(app_settings, "GOOGLE_CALENDAR_TIMEOUT_SECONDS", 8.0))
+        client_kwargs: Dict[str, Any] = {"timeout": timeout_seconds}
+        effective_transport = transport or self._oauth_transport
+        if effective_transport is not None:
+            client_kwargs["transport"] = effective_transport
+
+        try:
+            async with httpx.AsyncClient(**client_kwargs) as client:
+                revoke_res = await client.post(
+                    GOOGLE_OAUTH_REVOKE_URL,
+                    data={"token": refresh_token},
+                )
+        except httpx.TimeoutException:
+            logger.warning("Timed out revoking Google Calendar OAuth token upstream.")
+            return False
+        except httpx.RequestError:
+            logger.warning("Network error revoking Google Calendar OAuth token upstream.")
+            return False
+        except Exception as exc:
+            logger.warning(
+                "Unexpected error revoking Google Calendar OAuth token upstream error_type=%s",
+                type(exc).__name__,
+            )
+            return False
+
+        if revoke_res.status_code != 200:
+            oauth_error = _extract_sanitized_oauth_error(revoke_res)
+            logger.warning(
+                "Google Calendar upstream OAuth revocation returned status=%s error=%s",
+                revoke_res.status_code,
+                oauth_error,
+            )
+            return False
+        return True
+
     async def disconnect(
         self,
         db: AsyncSession,
         *,
         business_id: uuid.UUID,
+        app_settings: Optional[Settings] = None,
+        transport: Optional[httpx.AsyncBaseTransport] = None,
     ) -> GoogleCalendarDisconnectResponse:
-        """Clear Google Calendar credentials/metadata while preserving local appointments."""
+        """Best-effort revoke Google token upstream and clear credentials while preserving local appointments."""
+        cfg = app_settings or get_settings()
+        existing = await business_repository.get_by_id(
+            db,
+            business_id=business_id,
+            only_active=True,
+        )
+        if existing is None:
+            raise GoogleCalendarIntegrationError(
+                "Business not found.",
+                status_code=404,
+                error_code="business_not_found",
+            )
+
+        decrypted_token: Optional[str] = None
+        if existing.google_refresh_token:
+            try:
+                decrypted_token = decrypt_secret(
+                    existing.google_refresh_token,
+                    business_id=business_id,
+                    encryption_key=getattr(cfg, "ENCRYPTION_KEY", None),
+                )
+            except SecretEncryptionError as exc:
+                logger.warning(
+                    "Unable to decrypt stored Google Calendar token during disconnect business_id=%s error_type=%s",
+                    business_id,
+                    type(exc).__name__,
+                )
+
         cleared = await business_repository.clear_google_calendar_integration(
             db,
             business_id=business_id,
@@ -762,6 +880,21 @@ class GoogleCalendarService:
                 error_code="business_not_found",
             )
         await db.commit()
+
+        should_revoke_upstream = bool(
+            decrypted_token
+            and (
+                transport is not None
+                or self._oauth_transport is not None
+                or (getattr(cfg, "CALENDAR_PROVIDER", "mock") or "").strip().lower() == "google"
+            )
+        )
+        if should_revoke_upstream and decrypted_token is not None:
+            await self._revoke_refresh_token_upstream(
+                refresh_token=decrypted_token,
+                app_settings=cfg,
+                transport=transport,
+            )
 
         logger.info("Disconnected Google Calendar for business_id=%s", business_id)
         return GoogleCalendarDisconnectResponse(

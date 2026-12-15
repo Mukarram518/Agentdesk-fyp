@@ -13,9 +13,8 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import enum
-import os
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, List, Optional, Tuple, Union
 import uuid
 
 from sqlalchemy import and_, func, or_, select, update
@@ -486,12 +485,17 @@ class DocumentProcessingService:
                     error_message="Worker lost processing lease during download.",
                 )
 
-            # 2. Extract normalized document text
+            # 2. Extract normalized document text off the async event loop
             file_ext = Path(claim_data.filename).suffix or claim_data.mime_type
-            extracted_doc = extract_document_text(data=raw_bytes, file_type=file_ext)
+            extracted_doc = await asyncio.to_thread(
+                extract_document_text,
+                data=raw_bytes,
+                file_type=file_ext,
+            )
 
-            # 3. Chunk extracted document
-            chunk_result = chunk_document(
+            # 3. Chunk extracted document off the async event loop
+            chunk_result = await asyncio.to_thread(
+                chunk_document,
                 document=extracted_doc,
                 source_file_id=claim_data.file_id,
                 tokenizer=self.tokenizer,

@@ -21,11 +21,11 @@ import sys
 import uuid
 from datetime import datetime
 import pytest
-from sqlalchemy import select, text
+from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.exc import IntegrityError, StatementError, DBAPIError
 
-from app.core.config import get_settings
+from app.core.config import get_settings, unwrap_secret
 from app.core.database import async_session_factory
 from app.models import (
     User,
@@ -695,7 +695,8 @@ def test_migration_upgrade_and_downgrade_in_isolated_database():
     from psycopg2.extensions import ISOLATION_LEVEL_AUTOCOMMIT
 
     test_db_name = f"agentdesk_mig_test_{uuid.uuid4().hex[:6]}"
-    admin_conn_str = f"postgresql://{settings.POSTGRES_USER}:{settings.POSTGRES_PASSWORD}@{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}/postgres"
+    pg_password = unwrap_secret(settings.POSTGRES_PASSWORD)
+    admin_conn_str = f"postgresql://{settings.POSTGRES_USER}:{pg_password}@{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}/postgres"
 
     # 1. Create isolated temporary database
     admin_conn = psycopg2.connect(admin_conn_str)
@@ -708,8 +709,8 @@ def test_migration_upgrade_and_downgrade_in_isolated_database():
     try:
         # Prepare environment pointing to the isolated temporary test database
         env_vars = os.environ.copy()
-        test_sync_url = f"postgresql://{settings.POSTGRES_USER}:{settings.POSTGRES_PASSWORD}@{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}/{test_db_name}"
-        test_async_url = f"postgresql+asyncpg://{settings.POSTGRES_USER}:{settings.POSTGRES_PASSWORD}@{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}/{test_db_name}"
+        test_sync_url = f"postgresql://{settings.POSTGRES_USER}:{pg_password}@{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}/{test_db_name}"
+        test_async_url = f"postgresql+asyncpg://{settings.POSTGRES_USER}:{pg_password}@{settings.POSTGRES_HOST}:{settings.POSTGRES_PORT}/{test_db_name}"
         env_vars["DATABASE_URL"] = test_async_url
         env_vars["POSTGRES_DB"] = test_db_name
 

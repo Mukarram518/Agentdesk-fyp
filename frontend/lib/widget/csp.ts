@@ -15,6 +15,8 @@
 
 export const DEFAULT_BACKEND_API_URL = "http://localhost:8000";
 export const FRAME_ANCESTORS_NONE = "frame-ancestors 'none'";
+export const WIDGET_EMBED_SANDBOX_CSP_DIRECTIVES =
+  "object-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'";
 export const DEFAULT_EMBED_CONFIG_TIMEOUT_MS = 3000;
 export const MAX_ALLOWED_WIDGET_ORIGINS = 50;
 
@@ -202,6 +204,15 @@ export function buildFrameAncestorsCsp(
   }
 
   return `frame-ancestors ${validated.join(" ")}`;
+}
+
+/**
+ * Composes the full `/widget/embed` Content-Security-Policy header combining
+ * dynamic `frame-ancestors` with strict plugin/base/form/network restrictions.
+ */
+export function buildWidgetEmbedCsp(frameAncestorsDirective: string): string {
+  const cleanFrameAncestors = frameAncestorsDirective.trim() || FRAME_ANCESTORS_NONE;
+  return `${cleanFrameAncestors}; ${WIDGET_EMBED_SANDBOX_CSP_DIRECTIVES}`;
 }
 
 /**

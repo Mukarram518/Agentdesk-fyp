@@ -252,7 +252,7 @@ class RouteScopedCORSMiddleware:
             response_headers["Access-Control-Allow-Headers"] = requested_headers_raw.strip()
         else:
             response_headers["Access-Control-Allow-Headers"] = (
-                "Accept, Accept-Language, Authorization, Content-Language, Content-Type"
+                "Accept, Accept-Language, Authorization, Content-Language, Content-Type, X-Requested-With"
             )
 
         if allow_credentials:

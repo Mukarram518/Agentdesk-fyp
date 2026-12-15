@@ -2,6 +2,7 @@
 
 import { useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import { apiClient, type ApiClient } from "@/lib/api/client";
+import { registerSessionCacheCleaner } from "@/lib/auth/session-cleanup";
 import { BusinessContext } from "@/lib/business/BusinessContext";
 import {
   GoogleCalendarStore,
@@ -12,6 +13,16 @@ const sharedStoresByClient = new WeakMap<
   ApiClient,
   Map<string, GoogleCalendarStore>
 >();
+
+registerSessionCacheCleaner((client) => {
+  const byBiz = sharedStoresByClient.get(client);
+  if (!byBiz) return;
+  for (const store of byBiz.values()) {
+    store.reset();
+  }
+  byBiz.clear();
+  sharedStoresByClient.delete(client);
+});
 
 export function getSharedGoogleCalendarStore(
   client: ApiClient = apiClient,

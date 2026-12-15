@@ -1,10 +1,13 @@
-"""Rate limiting protection for authentication endpoints."""
+"""Rate limiting protection across authentication, tenant, and public endpoints."""
 
+from collections import OrderedDict
+import hashlib
 import ipaddress
 import time
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import List, Literal, Optional, Sequence, Tuple
 import uuid
 from fastapi import Request, HTTPException, status
+from starlette.requests import HTTPConnection
 from redis.exceptions import RedisError
 from app.core.config import get_settings
 from app.core.logging import logger
@@ -13,8 +16,10 @@ from app.core.widget_auth import normalize_origin
 
 settings = get_settings()
 
-# In-memory sliding window cache for fallback or testing
-_IN_MEMORY_RATE_LIMITS: Dict[str, List[float]] = {}
+MAX_IN_MEMORY_RATE_LIMIT_KEYS: int = 4096
+
+# Bounded LRU fallback cache (only used when callers explicitly opt into fail_closed=False)
+_IN_MEMORY_RATE_LIMITS: "OrderedDict[str, List[float]]" = OrderedDict()
 
 
 async def reset_rate_limits() -> None:
@@ -30,77 +35,176 @@ async def reset_rate_limits() -> None:
         pass
 
 
+def _hash_rate_limit_identifier(raw_value: str) -> str:
+    """Hashes PII such as login email before using it in Redis rate-limit keys."""
+    normalized = (raw_value or "").strip().lower().encode("utf-8")
+    return hashlib.sha256(normalized).hexdigest()
+
+
+def _check_bounded_in_memory_rate_limit(
+    key: str,
+    max_requests: int,
+    window_seconds: int,
+) -> None:
+    """Bounded LRU in-memory sliding-window fallback preserving finite memory."""
+    now = time.time()
+    cutoff = now - window_seconds
+
+    stale_keys = [
+        existing_key
+        for existing_key, ts_list in _IN_MEMORY_RATE_LIMITS.items()
+        if not any(t > cutoff for t in ts_list)
+    ]
+    for existing_key in stale_keys:
+        _IN_MEMORY_RATE_LIMITS.pop(existing_key, None)
+
+    valid_timestamps = [t for t in _IN_MEMORY_RATE_LIMITS.get(key, []) if t > cutoff]
+    if len(valid_timestamps) >= max_requests:
+        oldest = min(valid_timestamps) if valid_timestamps else now
+        retry_after = max(1, int((oldest + window_seconds) - now) + 1)
+        _IN_MEMORY_RATE_LIMITS[key] = valid_timestamps
+        _IN_MEMORY_RATE_LIMITS.move_to_end(key)
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many attempts. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
+
+    valid_timestamps.append(now)
+    if key not in _IN_MEMORY_RATE_LIMITS and len(_IN_MEMORY_RATE_LIMITS) >= MAX_IN_MEMORY_RATE_LIMIT_KEYS:
+        _IN_MEMORY_RATE_LIMITS.popitem(last=False)
+    _IN_MEMORY_RATE_LIMITS[key] = valid_timestamps
+    _IN_MEMORY_RATE_LIMITS.move_to_end(key)
+
+
 async def check_rate_limit(
     key: str,
     max_requests: int,
     window_seconds: int = 60,
+    *,
+    fail_closed: bool = True,
+    redis_client: Optional[object] = None,
 ) -> None:
-    """Checks rate limit for a given key.
-
-    Uses Redis if available; falls back to an in-memory sliding window.
-    Raises HTTPException 429 if the limit is exceeded.
-    """
-    now = time.time()
-    redis_client = get_redis_client()
-
-    if redis_client:
-        try:
-            redis_key = f"rate_limit:{key}"
-            current_count = await redis_client.incr(redis_key)
-            if current_count == 1:
-                await redis_client.expire(redis_key, window_seconds)
-            if current_count > max_requests:
-                raise HTTPException(
-                    status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-                    detail="Too many attempts. Please try again later.",
-                )
-            return
-        except HTTPException:
-            raise
-        except Exception as e:
-            logger.warning(f"Redis rate limiter failed, falling back to memory: {e}")
-
-    # In-memory fallback
-    timestamps = _IN_MEMORY_RATE_LIMITS.get(key, [])
-    cutoff = now - window_seconds
-    # Prune outdated timestamps
-    valid_timestamps = [t for t in timestamps if t > cutoff]
-
-    if len(valid_timestamps) >= max_requests:
-        raise HTTPException(
-            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many attempts. Please try again later.",
+    """Checks an atomic Redis rate limit for `key` (failing closed by default)."""
+    if fail_closed:
+        await _enforce_atomic_redis_limits(
+            rules=[(f"rate_limit:{key}", max_requests, window_seconds)],
+            rate_limit_detail="Too many attempts. Please try again later.",
+            unavailable_detail="Authentication rate-limit service temporarily unavailable. Please retry shortly.",
+            config_error_detail="Rate-limit configuration is invalid.",
+            redis_client=redis_client,
         )
+        return
 
-    valid_timestamps.append(now)
-    _IN_MEMORY_RATE_LIMITS[key] = valid_timestamps
+    try:
+        await _enforce_atomic_redis_limits(
+            rules=[(f"rate_limit:{key}", max_requests, window_seconds)],
+            rate_limit_detail="Too many attempts. Please try again later.",
+            unavailable_detail="Rate-limit service temporarily unavailable.",
+            config_error_detail="Rate-limit configuration is invalid.",
+            redis_client=redis_client,
+        )
+        return
+    except HTTPException as exc:
+        if exc.status_code != status.HTTP_503_SERVICE_UNAVAILABLE:
+            raise
+        logger.warning("Redis rate limiter unavailable, using bounded memory fallback key=%s", key)
+        _check_bounded_in_memory_rate_limit(key, max_requests, window_seconds)
 
 
 def get_client_ip(request: Request) -> str:
-    """Extracts client IP safely considering proxies."""
-    forwarded = request.headers.get("x-forwarded-for")
-    if forwarded:
-        return forwarded.split(",")[0].strip()
-    return request.client.host if request.client else "127.0.0.1"
+    """Extracts client IP safely honoring TRUSTED_PROXY_IPS."""
+    return get_trusted_client_ip(request)
+
+
+async def enforce_login_rate_limit(
+    request: Request,
+    email: str,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Atomically enforces both trusted-IP and per-account login throttling in Redis."""
+    current_settings = get_settings()
+    client_ip = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
+    email_hash = _hash_rate_limit_identifier(email)
+    window = current_settings.AUTH_RATE_LIMIT_WINDOW_SECONDS
+
+    rules: List[Tuple[str, int, int]] = [
+        (
+            f"rate_limit:auth:login:ip:{client_ip}",
+            current_settings.AUTH_RATE_LIMIT_LOGIN,
+            window,
+        ),
+        (
+            f"rate_limit:auth:login:account:{email_hash}",
+            current_settings.AUTH_RATE_LIMIT_LOGIN_ACCOUNT,
+            window,
+        ),
+    ]
+
+    await _enforce_atomic_redis_limits(
+        rules=rules,
+        rate_limit_detail="Too many attempts. Please try again later.",
+        unavailable_detail="Authentication service temporarily unavailable. Please retry shortly.",
+        config_error_detail="Login rate-limit configuration is invalid.",
+        redis_client=redis_client,
+    )
 
 
 async def rate_limit_login(request: Request) -> None:
-    """Rate limit dependency for login endpoint."""
-    ip = get_client_ip(request)
+    """IP-only rate limit dependency for login route when called directly."""
+    current_settings = get_settings()
+    client_ip = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
     await check_rate_limit(
-        f"login:{ip}",
-        max_requests=settings.AUTH_RATE_LIMIT_LOGIN,
-        window_seconds=60,
+        f"auth:login:ip:{client_ip}",
+        max_requests=current_settings.AUTH_RATE_LIMIT_LOGIN,
+        window_seconds=current_settings.AUTH_RATE_LIMIT_WINDOW_SECONDS,
+        fail_closed=True,
     )
 
 
 async def rate_limit_register(request: Request) -> None:
-    """Rate limit dependency for register endpoint."""
-    ip = get_client_ip(request)
+    """Atomic, proxy-safe Redis rate limit dependency for registration endpoint."""
+    current_settings = get_settings()
+    client_ip = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
     await check_rate_limit(
-        f"register:{ip}",
-        max_requests=settings.AUTH_RATE_LIMIT_REGISTER,
-        window_seconds=60,
+        f"auth:register:ip:{client_ip}",
+        max_requests=current_settings.AUTH_RATE_LIMIT_REGISTER,
+        window_seconds=current_settings.AUTH_RATE_LIMIT_WINDOW_SECONDS,
+        fail_closed=True,
+    )
+
+
+async def enforce_oauth_rate_limit(
+    request: Request,
+    *,
+    scope: str = "google_auth",
+    max_requests: Optional[int] = None,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis IP rate limits on OAuth initiation and callback routes."""
+    current_settings = get_settings()
+    client_ip = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
+    limit = (
+        max_requests
+        if max_requests is not None
+        else current_settings.AUTH_RATE_LIMIT_OAUTH_IP
+    )
+    window = current_settings.AUTH_RATE_LIMIT_WINDOW_SECONDS
+
+    await _enforce_atomic_redis_limits(
+        rules=[(f"rate_limit:oauth:{scope}:ip:{client_ip}", limit, window)],
+        rate_limit_detail="Too many authentication attempts. Please try again later.",
+        unavailable_detail="Authentication service temporarily unavailable. Please retry shortly.",
+        config_error_detail="OAuth rate-limit configuration is invalid.",
+        redis_client=redis_client,
     )
 
 
@@ -169,7 +273,7 @@ def _is_trusted_proxy(candidate_ip: str, trusted_proxies: Sequence[str]) -> bool
 
 
 def get_trusted_client_ip(
-    request: Request,
+    request: HTTPConnection,
     trusted_proxies: Optional[Sequence[str]] = None,
 ) -> str:
     """Extracts client IP safely without trusting arbitrary X-Forwarded-For headers.
@@ -759,5 +863,264 @@ async def enforce_voice_session_rate_limit(
         rate_limit_detail="Too many voice session requests. Please try again later.",
         unavailable_detail="Voice service temporarily unavailable. Please retry shortly.",
         config_error_detail="Voice session rate-limit configuration is invalid.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_voice_ws_handshake_rate_limit(
+    connection: HTTPConnection,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis IP rate limits on WebSocket /ws/v1/voice handshakes."""
+    current_settings = get_settings()
+    client_ip = get_trusted_client_ip(
+        connection, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
+    window = current_settings.VOICE_SESSION_RATE_LIMIT_WINDOW_SECONDS
+
+    await _enforce_atomic_redis_limits(
+        rules=[
+            (
+                f"rate_limit:voice_ws_handshake:ip:{client_ip}",
+                current_settings.VOICE_WS_HANDSHAKE_RATE_LIMIT_IP,
+                window,
+            )
+        ],
+        rate_limit_detail="Too many voice WebSocket connection attempts. Please try again later.",
+        unavailable_detail="Voice WebSocket service temporarily unavailable. Please retry shortly.",
+        config_error_detail="Voice WebSocket handshake rate-limit configuration is invalid.",
+        redis_client=redis_client,
+    )
+
+
+async def _enforce_tenant_action_rate_limit(
+    *,
+    scope: str,
+    user_id: uuid.UUID,
+    business_id: Optional[uuid.UUID],
+    user_limit: int,
+    business_limit: Optional[int],
+    window_seconds: int,
+    rate_limit_detail: str,
+    unavailable_detail: str,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Shared atomic user-and-business rate limiter helper for tenant-scoped endpoints."""
+    if not isinstance(user_id, uuid.UUID) or (
+        business_id is not None and not isinstance(business_id, uuid.UUID)
+    ):
+        logger.error("Invalid identity supplied to rate limiter scope=%s", scope)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Rate-limit identity is invalid.",
+        )
+
+    rules: List[Tuple[str, int, int]] = [
+        (f"rate_limit:{scope}:user:{user_id}", user_limit, window_seconds),
+    ]
+    if business_id is not None and business_limit is not None:
+        rules.append((f"rate_limit:{scope}:biz:{business_id}", business_limit, window_seconds))
+
+    await _enforce_atomic_redis_limits(
+        rules=rules,
+        rate_limit_detail=rate_limit_detail,
+        unavailable_detail=unavailable_detail,
+        config_error_detail=f"{scope} rate-limit configuration is invalid.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_whatsapp_webhook_verify_rate_limit(
+    request: Request,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis IP rate limits on GET /api/v1/webhooks/whatsapp."""
+    current_settings = get_settings()
+    client_ip = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
+    window = current_settings.WHATSAPP_WEBHOOK_RATE_LIMIT_WINDOW_SECONDS
+
+    await _enforce_atomic_redis_limits(
+        rules=[
+            (
+                f"rate_limit:wa_webhook_verify:ip:{client_ip}",
+                current_settings.WHATSAPP_WEBHOOK_VERIFY_RATE_LIMIT_IP,
+                window,
+            )
+        ],
+        rate_limit_detail="Too many WhatsApp verification requests. Please try again later.",
+        unavailable_detail="WhatsApp webhook service temporarily unavailable. Please retry shortly.",
+        config_error_detail="WhatsApp webhook verify rate-limit configuration is invalid.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_google_calendar_rate_limit(
+    user_id: uuid.UUID,
+    business_id: uuid.UUID,
+    *,
+    is_mutation: bool,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis rate limits on authenticated Google Calendar endpoints."""
+    current_settings = get_settings()
+    window = current_settings.GENERAL_RATE_LIMIT_WINDOW_SECONDS
+    if is_mutation:
+        scope = "gcal:mutation"
+        user_limit = current_settings.GOOGLE_CALENDAR_MUTATION_RATE_LIMIT_USER
+        business_limit = current_settings.GOOGLE_CALENDAR_MUTATION_RATE_LIMIT_BUSINESS
+    else:
+        scope = "gcal:status"
+        user_limit = current_settings.GOOGLE_CALENDAR_STATUS_RATE_LIMIT_USER
+        business_limit = current_settings.GOOGLE_CALENDAR_STATUS_RATE_LIMIT_BUSINESS
+
+    await _enforce_tenant_action_rate_limit(
+        scope=scope,
+        user_id=user_id,
+        business_id=business_id,
+        user_limit=user_limit,
+        business_limit=business_limit,
+        window_seconds=window,
+        rate_limit_detail="Too many Google Calendar requests. Please try again later.",
+        unavailable_detail="Google Calendar integration service temporarily unavailable. Please retry shortly.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_google_calendar_callback_rate_limit(
+    request: Request,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis IP rate limits on GET /integrations/google-calendar/callback."""
+    current_settings = get_settings()
+    await enforce_oauth_rate_limit(
+        request,
+        scope="gcal_callback",
+        max_requests=current_settings.GOOGLE_CALENDAR_CALLBACK_RATE_LIMIT_IP,
+        redis_client=redis_client,
+    )
+
+
+async def enforce_knowledge_rate_limit(
+    user_id: uuid.UUID,
+    business_id: uuid.UUID,
+    *,
+    action: Literal["upload", "search", "mutation"],
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis rate limits on knowledge uploads, semantic searches, and FAQ/file mutations."""
+    current_settings = get_settings()
+    window = current_settings.GENERAL_RATE_LIMIT_WINDOW_SECONDS
+
+    if action == "upload":
+        user_limit = current_settings.KNOWLEDGE_UPLOAD_RATE_LIMIT_USER
+        business_limit = current_settings.KNOWLEDGE_UPLOAD_RATE_LIMIT_BUSINESS
+    elif action == "search":
+        user_limit = current_settings.KNOWLEDGE_SEARCH_RATE_LIMIT_USER
+        business_limit = current_settings.KNOWLEDGE_SEARCH_RATE_LIMIT_BUSINESS
+    else:
+        user_limit = current_settings.KNOWLEDGE_MUTATION_RATE_LIMIT_USER
+        business_limit = current_settings.KNOWLEDGE_MUTATION_RATE_LIMIT_BUSINESS
+
+    await _enforce_tenant_action_rate_limit(
+        scope=f"knowledge:{action}",
+        user_id=user_id,
+        business_id=business_id,
+        user_limit=user_limit,
+        business_limit=business_limit,
+        window_seconds=window,
+        rate_limit_detail="Too many knowledge base requests. Please try again later.",
+        unavailable_detail="Knowledge base service temporarily unavailable. Please retry shortly.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_analytics_rate_limit(
+    user_id: uuid.UUID,
+    business_id: uuid.UUID,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis rate limits on owner analytics endpoints."""
+    current_settings = get_settings()
+    await _enforce_tenant_action_rate_limit(
+        scope="analytics:read",
+        user_id=user_id,
+        business_id=business_id,
+        user_limit=current_settings.ANALYTICS_RATE_LIMIT_USER,
+        business_limit=current_settings.ANALYTICS_RATE_LIMIT_BUSINESS,
+        window_seconds=current_settings.GENERAL_RATE_LIMIT_WINDOW_SECONDS,
+        rate_limit_detail="Too many analytics requests. Please try again later.",
+        unavailable_detail="Analytics service temporarily unavailable. Please retry shortly.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_appointment_rate_limit(
+    user_id: uuid.UUID,
+    business_id: uuid.UUID,
+    *,
+    is_mutation: bool,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis rate limits on appointment availability reads and mutations."""
+    current_settings = get_settings()
+    if is_mutation:
+        scope = "appointments:mutation"
+        user_limit = current_settings.APPOINTMENT_MUTATION_RATE_LIMIT_USER
+        business_limit = current_settings.APPOINTMENT_MUTATION_RATE_LIMIT_BUSINESS
+    else:
+        scope = "appointments:read"
+        user_limit = current_settings.APPOINTMENT_READ_RATE_LIMIT_USER
+        business_limit = current_settings.APPOINTMENT_READ_RATE_LIMIT_BUSINESS
+
+    await _enforce_tenant_action_rate_limit(
+        scope=scope,
+        user_id=user_id,
+        business_id=business_id,
+        user_limit=user_limit,
+        business_limit=business_limit,
+        window_seconds=current_settings.GENERAL_RATE_LIMIT_WINDOW_SECONDS,
+        rate_limit_detail="Too many appointment requests. Please try again later.",
+        unavailable_detail="Appointment service temporarily unavailable. Please retry shortly.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_business_create_rate_limit(
+    user_id: uuid.UUID,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis rate limits on business creation."""
+    current_settings = get_settings()
+    await _enforce_tenant_action_rate_limit(
+        scope="business:create",
+        user_id=user_id,
+        business_id=None,
+        user_limit=current_settings.BUSINESS_CREATE_RATE_LIMIT_USER,
+        business_limit=None,
+        window_seconds=current_settings.GENERAL_RATE_LIMIT_WINDOW_SECONDS,
+        rate_limit_detail="Too many business creation requests. Please try again later.",
+        unavailable_detail="Business service temporarily unavailable. Please retry shortly.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_business_mutation_rate_limit(
+    user_id: uuid.UUID,
+    business_id: uuid.UUID,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis rate limits on business configuration/rotation mutations."""
+    current_settings = get_settings()
+    await _enforce_tenant_action_rate_limit(
+        scope="business:mutation",
+        user_id=user_id,
+        business_id=business_id,
+        user_limit=current_settings.BUSINESS_MUTATION_RATE_LIMIT_USER,
+        business_limit=current_settings.BUSINESS_MUTATION_RATE_LIMIT_BUSINESS,
+        window_seconds=current_settings.GENERAL_RATE_LIMIT_WINDOW_SECONDS,
+        rate_limit_detail="Too many business settings updates. Please try again later.",
+        unavailable_detail="Business service temporarily unavailable. Please retry shortly.",
         redis_client=redis_client,
     )

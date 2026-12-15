@@ -39,7 +39,6 @@ from app.services.lead_service import (
     LeadAgentDisabledError,
     LeadInsufficientInformationError,
     LeadNotFoundError,
-    LeadService,
     LeadValidationError,
     lead_service,
 )
@@ -49,7 +48,6 @@ from app.tools import (
     CreateLeadTool,
     ToolExecutionContext,
     UpdateLeadArgs,
-    UpdateLeadTool,
     create_tool_registry,
 )
 
@@ -593,7 +591,8 @@ async def test_orchestrator_lead_agent_follow_up_and_tool_execution_lifecycle():
             system_prompt_turn3 = llm_turn3.calls[0]["messages"][0].content
             assert "<existing_lead_context>" in system_prompt_turn3
             assert "Hina" in system_prompt_turn3
-            assert "+923001234567" in system_prompt_turn3
+            assert "Known Contact: Provided (redacted)" in system_prompt_turn3
+            assert "+923001234567" not in system_prompt_turn3
 
             total_leads = await db.scalar(
                 select(func.count(Lead.id)).where(

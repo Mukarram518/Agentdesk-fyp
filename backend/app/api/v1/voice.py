@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+from collections import deque
 import json
 import time
 from typing import Any, Dict, Optional, Tuple
-import uuid
 
 from fastapi import (
     APIRouter,
@@ -25,7 +25,10 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.exceptions import ServiceUnavailableError, VoiceDisabledError
 from app.core.logging import logger
-from app.core.rate_limit import enforce_voice_session_rate_limit
+from app.core.rate_limit import (
+    enforce_voice_session_rate_limit,
+    enforce_voice_ws_handshake_rate_limit,
+)
 from app.core.voice_security import (
     VoiceOriginError,
     VoiceTokenConfigurationError,
@@ -120,6 +123,14 @@ async def voice_websocket_gateway(websocket: WebSocket) -> None:
         await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
         return
 
+    # 1b. Pre-accept IP handshake rate limit
+    try:
+        await enforce_voice_ws_handshake_rate_limit(websocket)
+    except HTTPException:
+        logger.warning("Rejected voice WebSocket connection due to handshake rate limit.")
+        await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
+        return
+
     # 2. Extract and verify short-lived single-use WS token + tenant/user/voice state before accept()
     ws_token = _extract_ws_token(websocket)
     if not ws_token:
@@ -153,12 +164,19 @@ async def voice_websocket_gateway(websocket: WebSocket) -> None:
     idle_timeout = int(getattr(settings, "VOICE_WS_IDLE_TIMEOUT_SECONDS", 60))
     max_msg_bytes = int(getattr(settings, "VOICE_WS_MAX_MESSAGE_BYTES", 65536))
     max_session_audio = int(getattr(settings, "VOICE_WS_MAX_AUDIO_BYTES_PER_SESSION", 10_485_760))
+    max_frames_per_sec = int(getattr(settings, "VOICE_WS_MAX_FRAMES_PER_SECOND", 50))
+    max_turns_per_minute = int(getattr(settings, "VOICE_WS_MAX_TURNS_PER_MINUTE", 12))
+    max_turns_per_session = int(getattr(settings, "VOICE_WS_MAX_TURNS_PER_SESSION", 40))
     stt_provider_name = str(getattr(settings, "STT_PROVIDER", "mock") or "mock").strip().lower()
     tts_provider_name = str(getattr(settings, "TTS_PROVIDER", "mock") or "mock").strip().lower()
 
     send_lock = asyncio.Lock()
     ws_open = True
     started_at_mono = time.monotonic()
+    last_activity_mono = started_at_mono
+    frame_timestamps: deque[float] = deque()
+    turn_timestamps: deque[float] = deque()
+    turn_count = 0
     greeted = False
     end_reason = "client_disconnect"
     total_audio_bytes = 0
@@ -397,7 +415,8 @@ async def voice_websocket_gateway(websocket: WebSocket) -> None:
         )
 
         while ws_open:
-            elapsed = time.monotonic() - started_at_mono
+            now_mono = time.monotonic()
+            elapsed = now_mono - started_at_mono
             remaining_session = max_duration - elapsed
             if remaining_session <= 0:
                 end_reason = "max_duration_exceeded"
@@ -411,7 +430,20 @@ async def voice_websocket_gateway(websocket: WebSocket) -> None:
                 )
                 break
 
-            recv_timeout = min(float(idle_timeout), float(remaining_session))
+            remaining_idle = float(idle_timeout) - (now_mono - last_activity_mono)
+            if remaining_idle <= 0:
+                end_reason = "idle_timeout"
+                await safe_send_json(
+                    {
+                        "type": "error",
+                        "code": "session_idle_timeout",
+                        "message": "Voice session closed due to inactivity.",
+                        "recoverable": False,
+                    }
+                )
+                break
+
+            recv_timeout = min(remaining_idle, float(remaining_session))
             try:
                 frame = await asyncio.wait_for(websocket.receive(), timeout=recv_timeout)
             except asyncio.TimeoutError:
@@ -430,6 +462,22 @@ async def voice_websocket_gateway(websocket: WebSocket) -> None:
             if frame_type == "websocket.disconnect":
                 end_reason = "client_disconnect"
                 break
+
+            frame_now = time.monotonic()
+            while frame_timestamps and (frame_now - frame_timestamps[0]) >= 1.0:
+                frame_timestamps.popleft()
+            if len(frame_timestamps) >= max_frames_per_sec:
+                await safe_send_json(
+                    {
+                        "type": "error",
+                        "code": "rate_limit_exceeded",
+                        "message": "Voice connection exceeded frame rate limit.",
+                        "recoverable": False,
+                    }
+                )
+                end_reason = "rate_limit_exceeded"
+                break
+            frame_timestamps.append(frame_now)
 
             binary_data = frame.get("bytes")
             text_data = frame.get("text")
@@ -468,6 +516,7 @@ async def voice_websocket_gateway(websocket: WebSocket) -> None:
                         }
                     )
                     continue
+                last_activity_mono = frame_now
                 total_audio_bytes += len(binary_data)
                 utterance_buffer.extend(binary_data)
                 continue
@@ -501,6 +550,8 @@ async def voice_websocket_gateway(websocket: WebSocket) -> None:
                 if ctrl.type == "ping":
                     await safe_send_json({"type": "pong"})
                     continue
+
+                last_activity_mono = frame_now
 
                 if ctrl.type == "start":
                     if ctrl.language == "auto":
@@ -584,6 +635,36 @@ async def voice_websocket_gateway(websocket: WebSocket) -> None:
                         # Auto and Mixed modes use auto-detection on each turn so English, Urdu,
                         # and Roman Urdu turns can switch freely without forcing Urdu phonetics on English.
                         stt_lang_hint = None
+
+                    if turn_count >= max_turns_per_session:
+                        await cancel_active_turn()
+                        await safe_send_json(
+                            {
+                                "type": "error",
+                                "code": "session_turn_limit_exceeded",
+                                "message": "Maximum voice turns reached for this session.",
+                                "recoverable": False,
+                            }
+                        )
+                        end_reason = "turn_limit_exceeded"
+                        break
+
+                    turn_now = time.monotonic()
+                    while turn_timestamps and (turn_now - turn_timestamps[0]) >= 60.0:
+                        turn_timestamps.popleft()
+                    if len(turn_timestamps) >= max_turns_per_minute:
+                        await safe_send_json(
+                            {
+                                "type": "error",
+                                "code": "turn_rate_limited",
+                                "message": "Too many voice turns. Please wait briefly before speaking again.",
+                                "recoverable": True,
+                            }
+                        )
+                        continue
+
+                    turn_count += 1
+                    turn_timestamps.append(turn_now)
 
                     await cancel_active_turn()
                     active_turn_task = asyncio.create_task(

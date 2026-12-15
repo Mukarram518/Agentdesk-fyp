@@ -603,11 +603,34 @@ async def test_console_email_provider_emits_no_customer_pii():
     assert secret_need not in combined_logs
 
 
+def _valid_prod_settings(**overrides) -> Settings:
+    import base64
+    import os
+
+    base = {
+        "_env_file": None,
+        "ENVIRONMENT": "production",
+        "DEBUG": False,
+        "SESSION_COOKIE_SECURE": True,
+        "POSTGRES_PASSWORD": "StrongDbPassword!987654",
+        "FRONTEND_URL": "https://app.agentdesk.example",
+        "CORS_ORIGINS": ["https://app.agentdesk.example"],
+        "GOOGLE_REDIRECT_URI": "https://api.agentdesk.example/api/v1/auth/google/callback",
+        "GOOGLE_CALENDAR_REDIRECT_URI": "https://api.agentdesk.example/api/v1/integrations/google-calendar/callback",
+        "WIDGET_TOKEN_SECRET": "prod-widget-secret-0123456789abcdef-long",
+        "INTERNAL_WIDGET_CONFIG_SECRET": "prod-internal-secret-0123456789abcdef-long",
+        "BOOKING_CONFIRMATION_HMAC_SECRET": "prod-booking-secret-0123456789abcdef-long",
+        "VOICE_WS_TOKEN_SECRET": "prod-voice-ws-secret-0123456789abcdef-long",
+        "ENCRYPTION_KEY": base64.urlsafe_b64encode(os.urandom(32)).decode("ascii"),
+    }
+    base.update(overrides)
+    return Settings(**base)
+
+
 def test_production_rejects_mock_and_console_providers_and_hides_secrets():
     """Production must require real SMTP config and reject mock/console without leaking passwords."""
     for dev_provider in ("mock", "console", "", "unknown"):
-        prod_settings = Settings(
-            ENVIRONMENT="production",
+        prod_settings = _valid_prod_settings(
             EMAIL_PROVIDER=dev_provider,
             EMAIL_FROM="alerts@agentdesk.example",
             EMAIL_SMTP_HOST="smtp.agentdesk.example",
@@ -618,13 +641,12 @@ def test_production_rejects_mock_and_console_providers_and_hides_secrets():
         with pytest.raises(EmailConfigurationError):
             get_email_provider(
                 provider_type=dev_provider or None,
-                settings=Settings(ENVIRONMENT="production", EMAIL_PROVIDER="smtp"),
+                settings=_valid_prod_settings(EMAIL_PROVIDER="smtp"),
                 force_reload=True,
             )
 
     secret_pw = "super_secret_smtp_password_12345"
-    bad_prod = Settings(
-        ENVIRONMENT="production",
+    bad_prod = _valid_prod_settings(
         EMAIL_PROVIDER="smtp",
         EMAIL_FROM="invalid-sender",
         EMAIL_SMTP_HOST="smtp.agentdesk.example",

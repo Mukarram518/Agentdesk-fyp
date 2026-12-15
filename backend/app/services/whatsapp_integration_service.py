@@ -168,13 +168,16 @@ class WhatsAppIntegrationService:
             WhatsAppPhoneNumberConflictError,
         )
 
-        # 1. Read-only business & anti-hijacking check BEFORE contacting Meta
+        # 1. Read-only active business check BEFORE contacting Meta.
+        # Cross-tenant phone_number_id conflict is enforced AFTER Meta credential proof in step 3
+        # so an unverified caller cannot enumerate phone_number_id ownership via 409 responses.
         try:
             business_ok = await self.integration_repo.check_connect_preconditions(
                 db,
                 business_id=business_id,
                 phone_number_id=payload.phone_number_id,
                 only_active_business=True,
+                check_conflict=False,
             )
         except WhatsAppPhoneNumberConflictError as exc:
             logger.warning(

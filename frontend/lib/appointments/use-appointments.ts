@@ -19,6 +19,7 @@ import type {
   BusinessBookingSettingsUpdatePayload,
 } from "@/types/appointments";
 import { apiClient, type ApiClient } from "@/lib/api/client";
+import { registerSessionCacheCleaner } from "@/lib/auth/session-cleanup";
 import { BusinessContext } from "@/lib/business/BusinessContext";
 import {
   AppointmentStore,
@@ -36,6 +37,16 @@ const sharedStoresByClient = new WeakMap<
   ApiClient,
   Map<string, AppointmentStore>
 >();
+
+registerSessionCacheCleaner((client) => {
+  const byBiz = sharedStoresByClient.get(client);
+  if (!byBiz) return;
+  for (const store of byBiz.values()) {
+    store.reset();
+  }
+  byBiz.clear();
+  sharedStoresByClient.delete(client);
+});
 
 export function getSharedAppointmentStore(
   client: ApiClient = apiClient,

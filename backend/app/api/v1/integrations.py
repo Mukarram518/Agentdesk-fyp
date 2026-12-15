@@ -2,7 +2,7 @@
 
 from typing import Literal, Optional, Tuple
 from urllib.parse import urlencode
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -10,7 +10,11 @@ from app.api.dependencies.auth import get_optional_current_user
 from app.api.dependencies.business import require_business_owner
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.core.rate_limit import enforce_whatsapp_integration_rate_limit
+from app.core.rate_limit import (
+    enforce_google_calendar_callback_rate_limit,
+    enforce_google_calendar_rate_limit,
+    enforce_whatsapp_integration_rate_limit,
+)
 from app.models.business import Business
 from app.models.business_member import BusinessMember
 from app.models.user import User
@@ -69,6 +73,11 @@ async def connect_google_calendar(
 ):
     """Generates a single-use Redis-bound Google Calendar OAuth URL for the owner."""
     business, membership = business_and_member
+    await enforce_google_calendar_rate_limit(
+        membership.user_id,
+        business.id,
+        is_mutation=True,
+    )
     response_mode = callback_mode if callback_mode is not None else ("redirect" if redirect else "json")
     try:
         result = await google_calendar_service.create_connect_url(
@@ -91,6 +100,7 @@ async def connect_google_calendar(
     summary="Handle Google Calendar OAuth callback",
 )
 async def google_calendar_callback(
+    request: Request,
     code: Optional[str] = Query(default=None),
     state: Optional[str] = Query(default=None),
     error: Optional[str] = Query(default=None),
@@ -98,6 +108,7 @@ async def google_calendar_callback(
     db: AsyncSession = Depends(get_db),
 ):
     """Validates single-use state, revalidates owner access, exchanges code, and stores encrypted token."""
+    await enforce_google_calendar_callback_rate_limit(request)
     try:
         result, response_mode = await google_calendar_service.handle_oauth_callback(
             db,
@@ -143,7 +154,12 @@ async def get_google_calendar_status(
     db: AsyncSession = Depends(get_db),
 ) -> GoogleCalendarStatusResponse:
     """Returns safe non-secret Google Calendar connection metadata."""
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_google_calendar_rate_limit(
+        membership.user_id,
+        business.id,
+        is_mutation=False,
+    )
     try:
         return await google_calendar_service.get_status(db, business_id=business.id)
     except GoogleCalendarIntegrationError as exc:
@@ -161,7 +177,12 @@ async def list_google_calendars(
     db: AsyncSession = Depends(get_db),
 ) -> GoogleCalendarListResponse:
     """Lists accessible calendars for the business's connected Google Calendar account."""
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_google_calendar_rate_limit(
+        membership.user_id,
+        business.id,
+        is_mutation=False,
+    )
     try:
         return await google_calendar_service.list_calendars(db, business_id=business.id)
     except GoogleCalendarIntegrationError as exc:
@@ -180,7 +201,12 @@ async def select_google_calendar(
     db: AsyncSession = Depends(get_db),
 ) -> GoogleCalendarSelectResponse:
     """Validates and persists the selected Google Calendar ID for the business."""
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_google_calendar_rate_limit(
+        membership.user_id,
+        business.id,
+        is_mutation=True,
+    )
     try:
         return await google_calendar_service.select_calendar(
             db,
@@ -202,7 +228,12 @@ async def disconnect_google_calendar(
     db: AsyncSession = Depends(get_db),
 ) -> GoogleCalendarDisconnectResponse:
     """Clears stored Google Calendar credentials and calendar selection while keeping local appointments."""
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_google_calendar_rate_limit(
+        membership.user_id,
+        business.id,
+        is_mutation=True,
+    )
     try:
         return await google_calendar_service.disconnect(db, business_id=business.id)
     except GoogleCalendarIntegrationError as exc:

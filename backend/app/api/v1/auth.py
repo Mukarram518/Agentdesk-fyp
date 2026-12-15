@@ -1,17 +1,19 @@
 """Authentication endpoints for AgentDesk."""
 
+import base64
+import hashlib
 import secrets
-from typing import Optional
-from fastapi import APIRouter, Depends, Request, Response, status
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.rate_limit import (
-    rate_limit_login,
+    enforce_login_rate_limit,
+    enforce_oauth_rate_limit,
+    get_trusted_client_ip,
     rate_limit_register,
-    get_client_ip,
 )
 from app.api.dependencies.auth import (
     get_current_user,
@@ -31,6 +33,24 @@ from app.services.auth_service import auth_service
 settings = get_settings()
 
 router = APIRouter()
+
+
+def _generate_pkce_pair() -> tuple[str, str]:
+    verifier = secrets.token_urlsafe(64)
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
+    return verifier, challenge
+
+
+def _clear_oauth_cookies(target_response: Response, *, secure: bool) -> None:
+    for cookie_key in ("oauth_state", "oauth_code_verifier"):
+        target_response.delete_cookie(
+            key=cookie_key,
+            path="/",
+            httponly=True,
+            secure=secure,
+            samesite="lax",
+        )
 
 
 @router.post(
@@ -64,7 +84,6 @@ async def register(
     "/login",
     response_model=AuthResponse,
     summary="Authenticate user and establish session",
-    dependencies=[Depends(rate_limit_login)],
 )
 async def login(
     payload: LoginRequest,
@@ -72,8 +91,12 @@ async def login(
     response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> AuthResponse:
-    """Authenticates credentials, verifies Argon2id hash, and sets HttpOnly session cookie."""
-    ip_address = get_client_ip(request)
+    """Authenticates credentials, enforces IP+account rate limits, and sets HttpOnly session cookie."""
+    await enforce_login_rate_limit(request, email=payload.email)
+    current_settings = get_settings()
+    ip_address = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
     user_agent = request.headers.get("user-agent")
 
     user, raw_token = await auth_service.login(
@@ -86,12 +109,12 @@ async def login(
 
     # Set secure HttpOnly session cookie
     response.set_cookie(
-        key=settings.SESSION_COOKIE_NAME,
+        key=current_settings.SESSION_COOKIE_NAME,
         value=raw_token,
-        httponly=settings.SESSION_COOKIE_HTTPONLY,
-        secure=settings.SESSION_COOKIE_SECURE,
-        samesite=settings.SESSION_COOKIE_SAMESITE,
-        max_age=settings.SESSION_EXPIRE_SECONDS,
+        httponly=current_settings.SESSION_COOKIE_HTTPONLY,
+        secure=current_settings.SESSION_COOKIE_SECURE,
+        samesite=current_settings.SESSION_COOKIE_SAMESITE,
+        max_age=current_settings.SESSION_EXPIRE_SECONDS,
         path="/",
     )
 
@@ -142,35 +165,43 @@ async def get_me(
     summary="Initiate Google OAuth 2.0 flow",
 )
 async def google_login(
+    request: Request,
     response: Response,
     redirect: bool = True,
 ):
-    """Generates Google OAuth URL and sets CSRF state cookie."""
+    """Generates PKCE-protected Google OAuth URL and sets HttpOnly CSRF state cookies."""
+    await enforce_oauth_rate_limit(request, scope="google_auth")
+    current_settings = get_settings()
     state = secrets.token_urlsafe(32)
-    auth_url = auth_service.get_google_auth_url(state)
+    code_verifier, code_challenge = _generate_pkce_pair()
+    auth_url = auth_service.get_google_auth_url(state, code_challenge=code_challenge)
 
-    response.set_cookie(
+    target_response: Response = (
+        RedirectResponse(url=auth_url, status_code=status.HTTP_302_FOUND)
+        if redirect
+        else response
+    )
+    target_response.set_cookie(
         key="oauth_state",
         value=state,
         httponly=True,
-        secure=settings.SESSION_COOKIE_SECURE,
+        secure=current_settings.SESSION_COOKIE_SECURE,
+        samesite="lax",
+        max_age=600,
+        path="/",
+    )
+    target_response.set_cookie(
+        key="oauth_code_verifier",
+        value=code_verifier,
+        httponly=True,
+        secure=current_settings.SESSION_COOKIE_SECURE,
         samesite="lax",
         max_age=600,
         path="/",
     )
 
     if redirect:
-        redirect_res = RedirectResponse(url=auth_url, status_code=status.HTTP_302_FOUND)
-        redirect_res.set_cookie(
-            key="oauth_state",
-            value=state,
-            httponly=True,
-            secure=settings.SESSION_COOKIE_SECURE,
-            samesite="lax",
-            max_age=600,
-            path="/",
-        )
-        return redirect_res
+        return target_response
 
     return GoogleAuthUrlResponse(authorization_url=auth_url)
 
@@ -185,43 +216,52 @@ async def google_callback(
     state: str,
     db: AsyncSession = Depends(get_db),
 ):
-    """Processes Google OAuth callback, verifies identity, sets session cookie, and redirects."""
+    """Processes Google OAuth callback, verifies PKCE/state, sets session cookie, and redirects."""
+    await enforce_oauth_rate_limit(request, scope="google_auth_callback")
+    current_settings = get_settings()
     expected_state = request.cookies.get("oauth_state")
-    ip_address = get_client_ip(request)
+    code_verifier = request.cookies.get("oauth_code_verifier")
+    ip_address = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
     user_agent = request.headers.get("user-agent")
 
-    user, raw_token = await auth_service.handle_google_callback(
-        db=db,
-        code=code,
-        state=state,
-        expected_state=expected_state,
-        ip_address=ip_address,
-        user_agent=user_agent,
-    )
+    try:
+        user, raw_token = await auth_service.handle_google_callback(
+            db=db,
+            code=code,
+            state=state,
+            expected_state=expected_state,
+            ip_address=ip_address,
+            user_agent=user_agent,
+            code_verifier=code_verifier,
+        )
+    except HTTPException as exc:
+        err_res = JSONResponse(
+            status_code=exc.status_code,
+            content={"detail": exc.detail},
+            headers=dict(exc.headers) if exc.headers else None,
+        )
+        _clear_oauth_cookies(err_res, secure=current_settings.SESSION_COOKIE_SECURE)
+        return err_res
 
     redirect_res = RedirectResponse(
-        url=f"{settings.FRONTEND_URL}/",
+        url=f"{current_settings.FRONTEND_URL}/",
         status_code=status.HTTP_302_FOUND,
     )
 
     # Set session cookie
     redirect_res.set_cookie(
-        key=settings.SESSION_COOKIE_NAME,
+        key=current_settings.SESSION_COOKIE_NAME,
         value=raw_token,
-        httponly=settings.SESSION_COOKIE_HTTPONLY,
-        secure=settings.SESSION_COOKIE_SECURE,
-        samesite=settings.SESSION_COOKIE_SAMESITE,
-        max_age=settings.SESSION_EXPIRE_SECONDS,
+        httponly=current_settings.SESSION_COOKIE_HTTPONLY,
+        secure=current_settings.SESSION_COOKIE_SECURE,
+        samesite=current_settings.SESSION_COOKIE_SAMESITE,
+        max_age=current_settings.SESSION_EXPIRE_SECONDS,
         path="/",
     )
 
-    # Clear state cookie
-    redirect_res.delete_cookie(
-        key="oauth_state",
-        path="/",
-        httponly=True,
-        secure=settings.SESSION_COOKIE_SECURE,
-        samesite="lax",
-    )
+    # Clear OAuth state cookies
+    _clear_oauth_cookies(redirect_res, secure=current_settings.SESSION_COOKIE_SECURE)
 
     return redirect_res

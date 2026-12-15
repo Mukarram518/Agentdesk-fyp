@@ -3,16 +3,24 @@
 import asyncio
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from app.api.health import router as health_router
 from app.api.v1.router import api_v1_router
 from app.api.v1.voice import ws_router as voice_ws_router
 from app.core.config import get_settings
 from app.core.cors import RouteScopedCORSMiddleware
 from app.core.database import close_database
+from app.core.exceptions import AgentDeskException
 from app.core.redis import close_redis
 from app.core.arq import close_arq_pool, create_arq_pool
-from app.core.logging import logger
+from app.core.logging import logger, redact_sensitive_text
+from app.core.security_middleware import (
+    CSRFProtectionMiddleware,
+    RequestBodyLimitMiddleware,
+    SecurityHeadersMiddleware,
+    apply_security_headers,
+)
 
 settings = get_settings()
 
@@ -67,8 +75,56 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# Route-scoped CORS Middleware (strict credentialed dashboard origins vs non-credentialed widget routes)
+# Perimeter middleware stack (registered innermost -> outermost):
+# SecurityHeaders -> RouteScopedCORS -> RequestBodyLimit -> CSRFProtection -> routes
+app.add_middleware(CSRFProtectionMiddleware)
+app.add_middleware(RequestBodyLimitMiddleware)
 app.add_middleware(RouteScopedCORSMiddleware)
+app.add_middleware(SecurityHeadersMiddleware)
+
+
+@app.exception_handler(AgentDeskException)
+async def handle_agentdesk_exception(
+    request: Request, exc: AgentDeskException
+) -> JSONResponse:
+    """Safely handles domain exceptions without exposing internal secrets or server internals."""
+    logger.warning(
+        "Domain exception type=%s status=%s path=%s",
+        type(exc).__name__,
+        exc.status_code,
+        request.url.path,
+    )
+    if exc.status_code >= 500:
+        detail = (
+            "Service is temporarily unavailable."
+            if exc.status_code == 503
+            else "Internal server error."
+        )
+        return JSONResponse(status_code=exc.status_code, content={"detail": detail})
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": redact_sensitive_text(exc.message)},
+    )
+
+
+@app.exception_handler(Exception)
+async def handle_unexpected_exception(request: Request, exc: Exception) -> JSONResponse:
+    """Catch-all exception handler preventing stack traces, SQL, or secrets from reaching clients."""
+    logger.error(
+        "Unhandled server exception type=%s path=%s",
+        type(exc).__name__,
+        request.url.path,
+    )
+    response = JSONResponse(
+        status_code=500,
+        content={"detail": "Internal server error."},
+    )
+    apply_security_headers(
+        response.headers,
+        path=request.url.path,
+        current_settings=get_settings(),
+    )
+    return response
 
 # Root level health router (/health) for infrastructure & platform probes
 app.include_router(health_router)

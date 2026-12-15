@@ -462,11 +462,12 @@ async def test_internal_per_widget_rate_limit_concurrency_expiry_and_isolation(
         is None
     )
 
+    # Legacy unauthenticated public embed-config endpoint is removed (404)
     pub_res = await async_client.get(
         "/api/v1/chat/widget/embed-config",
         params={"public_widget_id": str(biz_a.public_widget_id)},
     )
-    assert pub_res.status_code == 200
+    assert pub_res.status_code == 404
 
     # 4. Short TTL expiry resets internal counter cleanly
     biz_c = await _create_business(name="Biz Reset")

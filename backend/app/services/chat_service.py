@@ -13,6 +13,7 @@ Coordinates the end-to-end multi-agent chat turn:
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+import hmac
 import logging
 from typing import Any, List, Optional
 import uuid
@@ -35,10 +36,15 @@ from app.core.widget_auth import (
     generate_widget_token,
     normalize_origin,
     validate_public_origin_policy,
+    verify_widget_token_for_refresh,
 )
 from app.models.business import Business
-from app.models.conversation import Conversation
-from app.models.message import Message, MessageRole
+from app.models.conversation import (
+    Conversation,
+    ConversationChannel,
+    ConversationStatus,
+)
+from app.models.message import MessageRole
 from app.orchestrator.schemas import (
     AgentConfig,
     AgentTurnInput,
@@ -120,6 +126,16 @@ class WidgetOriginNotAllowedError(ChatServiceError):
         super().__init__(message=message, status_code=403)
 
 
+class ChatTurnLimitExceededError(ChatServiceError):
+    """Raised when a conversation exceeds the maximum permitted number of customer turns."""
+
+    def __init__(
+        self,
+        message: str = "Maximum conversation turn limit reached. Please start a new conversation.",
+    ):
+        super().__init__(message=message, status_code=429)
+
+
 # =====================================================================
 # ChatService Implementation
 # =====================================================================
@@ -153,6 +169,8 @@ class ChatService:
         db: AsyncSession,
         public_widget_id: uuid.UUID,
         origin: str,
+        *,
+        previous_token: Optional[str] = None,
     ) -> PublicWidgetSessionResponse:
         """Exchanges a non-secret public_widget_id and verified Origin for a public widget JWT.
 
@@ -203,6 +221,17 @@ class ChatService:
         now = datetime.now(timezone.utc)
         expires_at = now + timedelta(minutes=validity_minutes)
 
+        visitor_session_id: Optional[str] = None
+        if isinstance(previous_token, str) and previous_token.strip():
+            prev_payload = verify_widget_token_for_refresh(previous_token.strip())
+            if (
+                prev_payload is not None
+                and prev_payload.business_id == business.id
+                and prev_payload.origin == policy_origin
+                and prev_payload.token_version == business.widget_token_version
+            ):
+                visitor_session_id = prev_payload.visitor_session_id or prev_payload.jti
+
         token = generate_widget_token(
             business_id=business.id,
             expire_minutes=validity_minutes,
@@ -211,6 +240,7 @@ class ChatService:
             origin=policy_origin,
             token_version=business.widget_token_version,
             user_id=None,
+            visitor_session_id=visitor_session_id,
         )
 
         logger.info(
@@ -276,12 +306,34 @@ class ChatService:
             self._orchestrator = AIOrchestrator()
         return self._orchestrator
 
+    @staticmethod
+    def _verify_web_conversation_access(
+        conversation: Optional[Conversation],
+        *,
+        owner_key: Optional[str],
+    ) -> Conversation:
+        """Verifies channel='web', status='active', and visitor/preview session ownership."""
+        if (
+            conversation is None
+            or conversation.channel != ConversationChannel.WEB.value
+            or conversation.status != ConversationStatus.ACTIVE.value
+        ):
+            raise ConversationNotFoundError("Conversation not found or access denied.")
+
+        if owner_key is not None:
+            stored_owner = conversation.external_contact_id
+            if not stored_owner or not hmac.compare_digest(stored_owner, owner_key):
+                raise ConversationNotFoundError("Conversation not found or access denied.")
+
+        return conversation
+
     async def _recover_completed_reply_after_lock_timeout(
         self,
         *,
         db: AsyncSession,
         business_id: uuid.UUID,
         request_id: uuid.UUID,
+        owner_key: Optional[str] = None,
     ) -> Optional[ChatMessageResponse]:
         """Checks whether the concurrent lock holder already committed a reply before timeout."""
         if db.in_transaction():
@@ -293,9 +345,16 @@ class ChatService:
         )
         if existing_user_msg is None:
             return None
+        conv = await self.conversation_repo.get_by_id(
+            db=db,
+            business_id=business_id,
+            conversation_id=existing_user_msg.conversation_id,
+        )
+        self._verify_web_conversation_access(conv, owner_key=owner_key)
         existing_reply = await self.message_repo.get_reply_by_user_message_id(
             db=db,
             user_message_id=existing_user_msg.id,
+            business_id=business_id,
         )
         if existing_reply is None:
             return None
@@ -317,6 +376,7 @@ class ChatService:
         business: Optional[Business] = None,
         user_id: Optional[uuid.UUID] = None,
         arq_pool: Optional[Any] = None,
+        owner_key: Optional[str] = None,
     ) -> ChatMessageResponse:
         """Processes a chat turn with distributed locking, idempotency, and transactional safety.
 
@@ -373,6 +433,7 @@ class ChatService:
                 db=db,
                 business_id=business_id,
                 request_id=request_id,
+                owner_key=owner_key,
             )
             if recovered is not None:
                 logger.info(
@@ -391,7 +452,13 @@ class ChatService:
             )
 
             if existing_user_msg is not None:
-                # This request_id was already received by the business
+                # This request_id was already received by the business; verify conversation access
+                existing_conv = await self.conversation_repo.get_by_id(
+                    db=db,
+                    business_id=business_id,
+                    conversation_id=existing_user_msg.conversation_id,
+                )
+                self._verify_web_conversation_access(existing_conv, owner_key=owner_key)
                 conversation_id = existing_user_msg.conversation_id
                 logger.info(
                     f"Duplicate chat request detected for business={business_id} "
@@ -402,6 +469,7 @@ class ChatService:
                 existing_reply = await self.message_repo.get_reply_by_user_message_id(
                     db=db,
                     user_message_id=existing_user_msg.id,
+                    business_id=business_id,
                 )
                 if existing_reply is not None:
                     # Request was already fully completed; return the existing reply
@@ -426,19 +494,28 @@ class ChatService:
                         db=db,
                         business_id=business_id,
                         channel=ChannelType.WEB.value,
+                        status=ConversationStatus.ACTIVE.value,
+                        external_contact_id=owner_key,
                     )
                     conversation_id = conversation.id
                 else:
-                    # Subsequent turn: verify conversation exists and belongs to authorized business
+                    # Subsequent turn: verify conversation exists, is active web channel, and matches session owner
                     conversation = await self.conversation_repo.get_by_id(
                         db=db,
                         business_id=business_id,
                         conversation_id=request.conversation_id,
                     )
-                    if conversation is None:
-                        raise ConversationNotFoundError(
-                            f"Conversation '{request.conversation_id}' not found for business '{business_id}'."
-                        )
+                    conversation = self._verify_web_conversation_access(
+                        conversation,
+                        owner_key=owner_key,
+                    )
+                    existing_turns = await self.message_repo.count_user_messages(
+                        db=db,
+                        business_id=business_id,
+                        conversation_id=conversation.id,
+                    )
+                    if existing_turns >= get_settings().CHAT_MAX_TURNS_PER_CONVERSATION:
+                        raise ChatTurnLimitExceededError()
                     conversation_id = conversation.id
 
                 # 4. DB Transaction 1: Record and commit user message

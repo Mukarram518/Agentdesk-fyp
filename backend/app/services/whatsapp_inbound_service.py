@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime
 from enum import Enum
 from typing import Any, Callable, List, Optional, Union
 import uuid
@@ -426,6 +426,7 @@ class WhatsAppInboundService:
                 existing_reply = await self.message_repo.get_reply_by_user_message_id(
                     db,
                     user_message_id=inbound_msg.id,
+                    business_id=parsed_business_id,
                 )
                 if existing_reply is not None and existing_reply.business_id == parsed_business_id:
                     await self.webhook_event_repo.mark_status(

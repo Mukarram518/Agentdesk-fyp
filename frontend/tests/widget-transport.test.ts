@@ -530,6 +530,11 @@ describe("Phase 7B.3.3: Parent-Loader Session & Chat API Transport", () => {
     assert.ok(!serializedWindow.includes(SECRET_JWT));
     assert.strictEqual(Object.prototype.hasOwnProperty.call(widget.instance, "token"), false);
     assert.strictEqual(Object.prototype.hasOwnProperty.call(widget.instance, "session"), false);
+    assert.strictEqual(
+      Object.prototype.hasOwnProperty.call(widget.instance, "activeChallenge"),
+      false
+    );
+    assert.strictEqual(sessReq.headers["X-Widget-Token"], undefined);
     assert.strictEqual(harness.documentObj.body.children[0].attributes.get("data-token"), undefined);
 
     harness.clearTimers();
@@ -635,6 +640,14 @@ describe("Phase 7B.3.3: Parent-Loader Session & Chat API Transport", () => {
     const lastMsgCall = harness.fetchCalls[harness.fetchCalls.length - 1];
     assert.strictEqual(lastMsgCall.headers["X-Widget-Token"], TOKEN_3);
     assert.strictEqual(lastMsgCall.body?.request_id, MSG_ID_2);
+    const sessionCalls = harness.fetchCalls.filter((c) =>
+      c.url.endsWith("/api/v1/chat/widget/session")
+    );
+    assert.strictEqual(sessionCalls.length, 4);
+    assert.strictEqual(sessionCalls[0].headers["X-Widget-Token"], undefined);
+    assert.strictEqual(sessionCalls[1].headers["X-Widget-Token"], undefined);
+    assert.strictEqual(sessionCalls[2].headers["X-Widget-Token"], TOKEN_1);
+    assert.strictEqual(sessionCalls[3].headers["X-Widget-Token"], TOKEN_2);
     assert.strictEqual(
       harness.getMessagesOfType<ParentChatReplyPayload>("AGENTDESK_CHAT_REPLY").length,
       2

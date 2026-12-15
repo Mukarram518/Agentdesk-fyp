@@ -17,7 +17,7 @@ settings = get_settings()
     summary="Health Check",
     description="Returns backend availability status, along with PostgreSQL (pgvector) and Redis readiness.",
 )
-async def get_health(full: bool = True) -> HealthResponse:
+async def get_health(full: bool = False) -> HealthResponse:
     """Returns application health and infrastructure readiness status."""
     db_status = None
     redis_status = None

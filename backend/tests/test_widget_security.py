@@ -16,7 +16,6 @@ Verifies:
 """
 
 from datetime import datetime, timezone, timedelta
-from typing import Dict, Optional
 from unittest.mock import MagicMock
 import uuid
 import pytest
@@ -25,7 +24,6 @@ from fastapi import HTTPException
 from app.core.config import get_settings
 from app.core.database import async_session_factory
 from app.core.widget_auth import (
-    WidgetSecurityError,
     WidgetTokenConfigurationError,
     WidgetTokenError,
     WidgetTokenExpiredError,
@@ -38,12 +36,12 @@ from app.core.widget_auth import (
 )
 from app.api.dependencies.widget import (
     get_verified_widget_business,
-    get_verified_widget_payload,
     get_widget_origin,
     get_widget_token,
-    verify_business_origin,
 )
 from app.models.business import Business
+from app.models.business_member import BusinessMember, MemberRole
+from app.models.user import User
 
 
 TEST_WIDGET_SECRET = "super-secret-widget-signing-key-for-tests-32b!"
@@ -316,7 +314,7 @@ def test_business_model_is_origin_allowed_integration():
 # =====================================================================
 
 def test_get_widget_token_dependency():
-    """Verifies token extraction from X-Widget-Token, Authorization Bearer, and query params."""
+    """Verifies token extraction strictly via X-Widget-Token or Authorization Bearer headers."""
     # 1. From X-Widget-Token
     req1 = MagicMock()
     req1.headers = {"X-Widget-Token": "token-from-header"}
@@ -329,11 +327,13 @@ def test_get_widget_token_dependency():
     req2.query_params = {}
     assert get_widget_token(req2) == "token-from-bearer"
 
-    # 3. From query params
+    # 3. Query param fallback is strictly rejected (HTTP 401)
     req3 = MagicMock()
     req3.headers = {}
     req3.query_params = {"widget_token": "token-from-query"}
-    assert get_widget_token(req3) == "token-from-query"
+    with pytest.raises(HTTPException) as exc_query:
+        get_widget_token(req3)
+    assert exc_query.value.status_code == 401
 
     # 4. Missing token raises 401
     req4 = MagicMock()
@@ -346,16 +346,16 @@ def test_get_widget_token_dependency():
 
 
 def test_get_widget_origin_dependency():
-    """Verifies origin extraction from Origin and Referer headers."""
+    """Verifies origin extraction strictly from Origin header without Referer fallback."""
     # From Origin header
     req1 = MagicMock()
     req1.headers = {"Origin": "https://client-site.com/"}
     assert get_widget_origin(req1) == "https://client-site.com"
 
-    # Fallback to Referer header
+    # Referer-only must NOT fall back and must return None
     req2 = MagicMock()
     req2.headers = {"Referer": "https://referer-site.com:8080/page"}
-    assert get_widget_origin(req2) == "https://referer-site.com:8080"
+    assert get_widget_origin(req2) is None
 
     # Missing origin and referer returns None
     req3 = MagicMock()
@@ -1153,7 +1153,23 @@ async def test_preview_widget_token_unaffected_by_public_rotation_or_public_orig
         await db.commit()
         await db.refresh(biz)
 
-        owner_id = uuid.uuid4()
+        owner_user = User(
+            email=f"prev_owner_{uuid.uuid4().hex[:8]}@example.com",
+            password_hash="hashed_test_pw",
+            full_name="Preview Owner",
+            is_active=True,
+        )
+        db.add(owner_user)
+        await db.flush()
+        db.add(
+            BusinessMember(
+                business_id=biz.id,
+                user_id=owner_user.id,
+                role=MemberRole.OWNER.value,
+            )
+        )
+        await db.commit()
+        owner_id = owner_user.id
         preview_token = generate_widget_token(
             business_id=biz.id,
             secret=TEST_WIDGET_SECRET,

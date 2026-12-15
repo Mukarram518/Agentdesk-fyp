@@ -1,9 +1,36 @@
 """AgentDesk Application Configuration."""
 
 from functools import lru_cache
-from typing import List, Union
-from pydantic import Field, SecretStr, field_validator
+import hmac
+from typing import Any, List, Union
+from urllib.parse import urlparse
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_WEAK_DEFAULT_PASSWORDS = frozenset({"", "postgres", "password", "admin", "changeme", "root", "secret"})
+_LOCAL_HOSTNAMES = frozenset({"localhost", "127.0.0.1", "::1"})
+_MIN_SIGNING_SECRET_LENGTH = 32
+
+
+def unwrap_secret(value: Union[SecretStr, str, None]) -> str:
+    """Safely extracts a stripped plaintext string from SecretStr, str, or None."""
+    if isinstance(value, SecretStr):
+        return value.get_secret_value().strip()
+    if isinstance(value, str):
+        return value.strip()
+    return ""
+
+
+def _is_https_non_local_url(raw_url: str) -> bool:
+    """Returns True when URL uses https:// and does not target localhost/loopback."""
+    cleaned = (raw_url or "").strip()
+    if not cleaned.lower().startswith("https://"):
+        return False
+    parsed = urlparse(cleaned)
+    hostname = (parsed.hostname or "").strip().lower()
+    if not hostname or hostname in _LOCAL_HOSTNAMES:
+        return False
+    return True
 
 
 class Settings(BaseSettings):
@@ -41,87 +68,90 @@ class Settings(BaseSettings):
 
     # PostgreSQL Database
     POSTGRES_USER: str = "postgres"
-    POSTGRES_PASSWORD: str = "postgres"
+    POSTGRES_PASSWORD: SecretStr = SecretStr("postgres")
     POSTGRES_HOST: str = "localhost"
     POSTGRES_PORT: int = 5434
     POSTGRES_DB: str = "agentdesk"
     POSTGRES_TEST_DB: str = "agentdesk_test"
-    DATABASE_URL: str = ""
-    TEST_DATABASE_URL: str = ""
+    DATABASE_URL: Union[SecretStr, None] = None
+    TEST_DATABASE_URL: Union[SecretStr, None] = None
 
     @property
     def async_database_url(self) -> str:
         """Returns the async SQLAlchemy database URL."""
+        test_db_url = unwrap_secret(self.TEST_DATABASE_URL)
+        db_url = unwrap_secret(self.DATABASE_URL)
+        pg_password = unwrap_secret(self.POSTGRES_PASSWORD)
+
         if self.ENVIRONMENT == "testing":
-            if self.TEST_DATABASE_URL:
-                url = self.TEST_DATABASE_URL
-                if url.startswith("postgresql://"):
-                    return url.replace("postgresql://", "postgresql+asyncpg://", 1)
-                return url
-            if self.DATABASE_URL:
-                from urllib.parse import urlparse
-                parsed_path = urlparse(self.DATABASE_URL).path.lstrip("/").lower()
+            if test_db_url:
+                if test_db_url.startswith("postgresql://"):
+                    return test_db_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+                return test_db_url
+            if db_url:
+                parsed_path = urlparse(db_url).path.lstrip("/").lower()
                 if "test" in parsed_path and parsed_path not in ("agentdesk", "postgres", "production", "development"):
-                    url = self.DATABASE_URL
-                    if url.startswith("postgresql://"):
-                        return url.replace("postgresql://", "postgresql+asyncpg://", 1)
-                    return url
+                    if db_url.startswith("postgresql://"):
+                        return db_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+                    return db_url
             return (
-                f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@"
+                f"postgresql+asyncpg://{self.POSTGRES_USER}:{pg_password}@"
                 f"{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_TEST_DB}"
             )
 
-        if self.DATABASE_URL:
+        if db_url:
             # Normalize to asyncpg driver if standard postgresql:// prefix was provided
-            if self.DATABASE_URL.startswith("postgresql://"):
-                return self.DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://", 1)
-            return self.DATABASE_URL
+            if db_url.startswith("postgresql://"):
+                return db_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+            return db_url
         return (
-            f"postgresql+asyncpg://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@"
+            f"postgresql+asyncpg://{self.POSTGRES_USER}:{pg_password}@"
             f"{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
         )
 
     @property
     def sync_database_url(self) -> str:
         """Returns the synchronous SQLAlchemy database URL (psycopg2)."""
+        test_db_url = unwrap_secret(self.TEST_DATABASE_URL)
+        db_url = unwrap_secret(self.DATABASE_URL)
+        pg_password = unwrap_secret(self.POSTGRES_PASSWORD)
+
         if self.ENVIRONMENT == "testing":
-            if self.TEST_DATABASE_URL:
-                url = self.TEST_DATABASE_URL
-                if url.startswith("postgresql+asyncpg://"):
-                    return url.replace("postgresql+asyncpg://", "postgresql://", 1)
-                return url
-            if self.DATABASE_URL:
-                from urllib.parse import urlparse
-                parsed_path = urlparse(self.DATABASE_URL).path.lstrip("/").lower()
+            if test_db_url:
+                if test_db_url.startswith("postgresql+asyncpg://"):
+                    return test_db_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+                return test_db_url
+            if db_url:
+                parsed_path = urlparse(db_url).path.lstrip("/").lower()
                 if "test" in parsed_path and parsed_path not in ("agentdesk", "postgres", "production", "development"):
-                    url = self.DATABASE_URL
-                    if url.startswith("postgresql+asyncpg://"):
-                        return url.replace("postgresql+asyncpg://", "postgresql://", 1)
-                    return url
+                    if db_url.startswith("postgresql+asyncpg://"):
+                        return db_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+                    return db_url
             return (
-                f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@"
+                f"postgresql://{self.POSTGRES_USER}:{pg_password}@"
                 f"{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_TEST_DB}"
             )
 
-        if self.DATABASE_URL:
-            if self.DATABASE_URL.startswith("postgresql+asyncpg://"):
-                return self.DATABASE_URL.replace("postgresql+asyncpg://", "postgresql://", 1)
-            return self.DATABASE_URL
+        if db_url:
+            if db_url.startswith("postgresql+asyncpg://"):
+                return db_url.replace("postgresql+asyncpg://", "postgresql://", 1)
+            return db_url
         return (
-            f"postgresql://{self.POSTGRES_USER}:{self.POSTGRES_PASSWORD}@"
+            f"postgresql://{self.POSTGRES_USER}:{pg_password}@"
             f"{self.POSTGRES_HOST}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
         )
 
     # Redis Cache & Background Queue
     REDIS_HOST: str = "localhost"
     REDIS_PORT: int = 6379
-    REDIS_URL: str = ""
+    REDIS_URL: Union[SecretStr, None] = None
 
     @property
     def redis_connection_url(self) -> str:
         """Returns Redis connection URL."""
-        if self.REDIS_URL:
-            return self.REDIS_URL
+        redis_url = unwrap_secret(self.REDIS_URL)
+        if redis_url:
+            return redis_url
         return f"redis://{self.REDIS_HOST}:{self.REDIS_PORT}/0"
 
     # Authentication & Session Management
@@ -131,8 +161,14 @@ class Settings(BaseSettings):
     SESSION_COOKIE_SAMESITE: str = "lax"
     SESSION_COOKIE_HTTPONLY: bool = True
 
+    # Global Request Body Size Limits (Phase 16 Stage 1 + Stage 3)
+    MAX_JSON_REQUEST_BODY_BYTES: int = Field(default=1_048_576, gt=0)
+    MAX_CHAT_REQUEST_BODY_BYTES: int = Field(default=16_384, gt=0)
+    MAX_UPLOAD_MULTIPART_BODY_BYTES: int = Field(default=6_291_456, gt=0)
+    CHAT_MAX_TURNS_PER_CONVERSATION: int = Field(default=100, gt=0)
+
     # Public Web Widget Security (Phase 7 - Step 3)
-    WIDGET_TOKEN_SECRET: Union[str, None] = None
+    WIDGET_TOKEN_SECRET: Union[SecretStr, None] = None
     WIDGET_TOKEN_EXPIRE_MINUTES: int = 15
     WIDGET_CORS_MAX_AGE_SECONDS: int = Field(default=600, gt=0)
 
@@ -145,7 +181,10 @@ class Settings(BaseSettings):
 
     # Rate Limiting
     AUTH_RATE_LIMIT_LOGIN: int = 10  # Max login attempts per minute per IP
+    AUTH_RATE_LIMIT_LOGIN_ACCOUNT: int = Field(default=10, gt=0)
     AUTH_RATE_LIMIT_REGISTER: int = 5  # Max registration attempts per minute per IP
+    AUTH_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
+    AUTH_RATE_LIMIT_OAUTH_IP: int = Field(default=30, gt=0)
     WIDGET_SESSION_RATE_LIMIT_IP: int = Field(default=10, gt=0)
     WIDGET_SESSION_RATE_LIMIT_WIDGET: int = Field(default=30, gt=0)
     WIDGET_SESSION_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
@@ -169,6 +208,7 @@ class Settings(BaseSettings):
     LEAD_EXPORT_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
     WHATSAPP_WEBHOOK_RATE_LIMIT_IP: int = Field(default=300, gt=0)
     WHATSAPP_WEBHOOK_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
+    WHATSAPP_WEBHOOK_VERIFY_RATE_LIMIT_IP: int = Field(default=30, gt=0)
     WHATSAPP_INTEGRATION_STATUS_RATE_LIMIT_USER: int = Field(default=60, gt=0)
     WHATSAPP_INTEGRATION_STATUS_RATE_LIMIT_BUSINESS: int = Field(default=120, gt=0)
     WHATSAPP_INTEGRATION_MUTATION_RATE_LIMIT_USER: int = Field(default=10, gt=0)
@@ -177,6 +217,31 @@ class Settings(BaseSettings):
     VOICE_SESSION_RATE_LIMIT_USER: int = Field(default=10, gt=0)
     VOICE_SESSION_RATE_LIMIT_BUSINESS: int = Field(default=30, gt=0)
     VOICE_SESSION_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
+    VOICE_WS_HANDSHAKE_RATE_LIMIT_IP: int = Field(default=30, gt=0)
+    VOICE_WS_MAX_FRAMES_PER_SECOND: int = Field(default=50, gt=0)
+    VOICE_WS_MAX_TURNS_PER_MINUTE: int = Field(default=12, gt=0)
+    VOICE_WS_MAX_TURNS_PER_SESSION: int = Field(default=40, gt=0)
+    GOOGLE_CALENDAR_STATUS_RATE_LIMIT_USER: int = Field(default=60, gt=0)
+    GOOGLE_CALENDAR_STATUS_RATE_LIMIT_BUSINESS: int = Field(default=120, gt=0)
+    GOOGLE_CALENDAR_MUTATION_RATE_LIMIT_USER: int = Field(default=15, gt=0)
+    GOOGLE_CALENDAR_MUTATION_RATE_LIMIT_BUSINESS: int = Field(default=30, gt=0)
+    GOOGLE_CALENDAR_CALLBACK_RATE_LIMIT_IP: int = Field(default=30, gt=0)
+    KNOWLEDGE_UPLOAD_RATE_LIMIT_USER: int = Field(default=15, gt=0)
+    KNOWLEDGE_UPLOAD_RATE_LIMIT_BUSINESS: int = Field(default=30, gt=0)
+    KNOWLEDGE_SEARCH_RATE_LIMIT_USER: int = Field(default=60, gt=0)
+    KNOWLEDGE_SEARCH_RATE_LIMIT_BUSINESS: int = Field(default=120, gt=0)
+    KNOWLEDGE_MUTATION_RATE_LIMIT_USER: int = Field(default=30, gt=0)
+    KNOWLEDGE_MUTATION_RATE_LIMIT_BUSINESS: int = Field(default=60, gt=0)
+    ANALYTICS_RATE_LIMIT_USER: int = Field(default=60, gt=0)
+    ANALYTICS_RATE_LIMIT_BUSINESS: int = Field(default=120, gt=0)
+    APPOINTMENT_READ_RATE_LIMIT_USER: int = Field(default=60, gt=0)
+    APPOINTMENT_READ_RATE_LIMIT_BUSINESS: int = Field(default=120, gt=0)
+    APPOINTMENT_MUTATION_RATE_LIMIT_USER: int = Field(default=30, gt=0)
+    APPOINTMENT_MUTATION_RATE_LIMIT_BUSINESS: int = Field(default=60, gt=0)
+    BUSINESS_CREATE_RATE_LIMIT_USER: int = Field(default=10, gt=0)
+    BUSINESS_MUTATION_RATE_LIMIT_USER: int = Field(default=30, gt=0)
+    BUSINESS_MUTATION_RATE_LIMIT_BUSINESS: int = Field(default=60, gt=0)
+    GENERAL_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
     TRUSTED_PROXY_IPS: Union[List[str], str] = []  # Explicit proxy IPs/CIDRs allowed to supply X-Forwarded-For
 
     @field_validator("TRUSTED_PROXY_IPS", mode="before")
@@ -201,7 +266,7 @@ class Settings(BaseSettings):
 
     # Google OAuth
     GOOGLE_CLIENT_ID: Union[str, None] = None
-    GOOGLE_CLIENT_SECRET: Union[str, None] = None
+    GOOGLE_CLIENT_SECRET: Union[SecretStr, None] = None
     GOOGLE_REDIRECT_URI: Union[str, None] = "http://localhost:8000/api/v1/auth/google/callback"
     FRONTEND_URL: str = "http://localhost:3000"
 
@@ -210,7 +275,7 @@ class Settings(BaseSettings):
 
     # LLM Provider Configuration
     LLM_PROVIDER: str = "mock"
-    GROQ_API_KEY: Union[str, None] = None
+    GROQ_API_KEY: Union[SecretStr, None] = None
     GROQ_MODEL: str = "llama-3.3-70b-versatile"
     GROQ_TIMEOUT_SECONDS: float = 30.0
     GROQ_MAX_RETRIES: int = 2
@@ -381,6 +446,38 @@ class Settings(BaseSettings):
             return None
         return v if isinstance(v, SecretStr) else SecretStr(cleaned)
 
+    @field_validator("POSTGRES_PASSWORD", mode="before")
+    @classmethod
+    def validate_postgres_password(
+        cls, v: Any
+    ) -> SecretStr:
+        if isinstance(v, SecretStr):
+            return v
+        if v is None:
+            return SecretStr("")
+        return SecretStr(str(v))
+
+    @field_validator(
+        "DATABASE_URL",
+        "TEST_DATABASE_URL",
+        "REDIS_URL",
+        "WIDGET_TOKEN_SECRET",
+        "GOOGLE_CLIENT_SECRET",
+        "GROQ_API_KEY",
+        mode="before",
+    )
+    @classmethod
+    def validate_optional_secret_fields(
+        cls, v: Union[str, SecretStr, None]
+    ) -> Union[SecretStr, None]:
+        if v is None:
+            return None
+        raw = v.get_secret_value() if isinstance(v, SecretStr) else str(v)
+        cleaned = raw.strip()
+        if not cleaned:
+            return None
+        return v if isinstance(v, SecretStr) else SecretStr(cleaned)
+
     @field_validator("ELEVENLABS_DEFAULT_VOICE_ID", mode="before")
     @classmethod
     def validate_default_voice_id(cls, v: str) -> str:
@@ -390,6 +487,117 @@ class Settings(BaseSettings):
         if not normalized:
             raise ValueError("ELEVENLABS_DEFAULT_VOICE_ID cannot be empty.")
         return normalized
+
+    @model_validator(mode="after")
+    def validate_production_security(self) -> "Settings":
+        """Fails fast if production environment starts with insecure defaults or missing secrets."""
+        if (self.ENVIRONMENT or "").strip().lower() != "production":
+            return self
+
+        violations: List[str] = []
+
+        if self.DEBUG:
+            violations.append("DEBUG must be False in production.")
+
+        if not self.SESSION_COOKIE_SECURE:
+            violations.append("SESSION_COOKIE_SECURE must be True in production.")
+
+        if not _is_https_non_local_url(self.FRONTEND_URL):
+            violations.append("FRONTEND_URL must be a non-local https:// URL in production.")
+
+        cors_origins = list(self.CORS_ORIGINS or [])
+        if not cors_origins:
+            violations.append("CORS_ORIGINS must define at least one https:// origin in production.")
+        else:
+            for origin in cors_origins:
+                if (origin or "").strip() == "*" or not _is_https_non_local_url(str(origin)):
+                    violations.append(
+                        "All CORS_ORIGINS entries must be non-local https:// origins (no '*') in production."
+                    )
+                    break
+
+        if self.GOOGLE_REDIRECT_URI and not _is_https_non_local_url(self.GOOGLE_REDIRECT_URI):
+            violations.append("GOOGLE_REDIRECT_URI must be a non-local https:// URL in production.")
+
+        if self.GOOGLE_CALENDAR_REDIRECT_URI and not _is_https_non_local_url(
+            self.GOOGLE_CALENDAR_REDIRECT_URI
+        ):
+            violations.append(
+                "GOOGLE_CALENDAR_REDIRECT_URI must be a non-local https:// URL in production."
+            )
+
+        db_url = unwrap_secret(self.DATABASE_URL)
+        if db_url:
+            parsed_db = urlparse(db_url)
+            parsed_pw = (parsed_db.password or "").strip().lower()
+            if parsed_pw in _WEAK_DEFAULT_PASSWORDS:
+                violations.append("DATABASE_URL must not use empty or default database credentials in production.")
+        else:
+            pg_pw = unwrap_secret(self.POSTGRES_PASSWORD).lower()
+            if pg_pw in _WEAK_DEFAULT_PASSWORDS:
+                violations.append("POSTGRES_PASSWORD must not be empty or a default password in production.")
+
+        for field_name in (
+            "WIDGET_TOKEN_SECRET",
+            "INTERNAL_WIDGET_CONFIG_SECRET",
+            "BOOKING_CONFIRMATION_HMAC_SECRET",
+            "VOICE_WS_TOKEN_SECRET",
+        ):
+            secret_val = unwrap_secret(getattr(self, field_name, None))
+            if len(secret_val) < _MIN_SIGNING_SECRET_LENGTH:
+                violations.append(
+                    f"{field_name} must be configured and at least {_MIN_SIGNING_SECRET_LENGTH} characters in production."
+                )
+
+        widget_secret_val = unwrap_secret(getattr(self, "WIDGET_TOKEN_SECRET", None))
+        voice_secret_val = unwrap_secret(getattr(self, "VOICE_WS_TOKEN_SECRET", None))
+        if (
+            widget_secret_val
+            and voice_secret_val
+            and hmac.compare_digest(widget_secret_val, voice_secret_val)
+        ):
+            violations.append(
+                "VOICE_WS_TOKEN_SECRET must be distinct from WIDGET_TOKEN_SECRET in production."
+            )
+
+        if not unwrap_secret(self.ENCRYPTION_KEY):
+            violations.append("ENCRYPTION_KEY must be configured in production.")
+
+        if (self.LLM_PROVIDER or "").strip().lower() == "groq" and not unwrap_secret(self.GROQ_API_KEY):
+            violations.append("GROQ_API_KEY is required when LLM_PROVIDER=groq in production.")
+
+        if (self.WHATSAPP_PROVIDER or "").strip().lower() == "meta":
+            if not unwrap_secret(self.WHATSAPP_APP_SECRET) or not unwrap_secret(
+                self.WHATSAPP_VERIFY_TOKEN
+            ):
+                violations.append(
+                    "WHATSAPP_APP_SECRET and WHATSAPP_VERIFY_TOKEN are required when WHATSAPP_PROVIDER=meta in production."
+                )
+
+        if (self.STT_PROVIDER or "").strip().lower() == "deepgram" and not unwrap_secret(
+            self.DEEPGRAM_API_KEY
+        ):
+            violations.append("DEEPGRAM_API_KEY is required when STT_PROVIDER=deepgram in production.")
+
+        if (self.TTS_PROVIDER or "").strip().lower() == "elevenlabs" and not unwrap_secret(
+            self.ELEVENLABS_API_KEY
+        ):
+            violations.append(
+                "ELEVENLABS_API_KEY is required when TTS_PROVIDER=elevenlabs in production."
+            )
+
+        if (self.CALENDAR_PROVIDER or "").strip().lower() == "google":
+            if not (self.GOOGLE_CLIENT_ID or "").strip() or not unwrap_secret(
+                self.GOOGLE_CLIENT_SECRET
+            ):
+                violations.append(
+                    "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required when CALENDAR_PROVIDER=google in production."
+                )
+
+        if violations:
+            raise ValueError("Invalid production security configuration: " + " ".join(violations))
+
+        return self
 
 
 @lru_cache()

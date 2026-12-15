@@ -39,7 +39,6 @@ from app.core.widget_auth import (
 )
 from app.models.business import Business
 from app.models.business_member import BusinessMember, MemberRole
-from app.models.user import User
 
 settings = get_settings()
 TEST_WIDGET_SECRET = "super-secret-widget-signing-key-for-tests-32b!"
@@ -241,6 +240,7 @@ async def test_cross_business_id_in_payload_rejected_404(async_client: AsyncClie
 
     _, token_b = await create_user_and_token(async_client, name="Owner B")
     biz_b = await create_business_for_user(async_client, token_b, name="Biz B")
+    assert biz_a["id"] != biz_b["id"]
 
     # User A tries to pass biz_b["id"]
     res = await async_client.post(
@@ -311,7 +311,7 @@ async def test_preview_token_expiration_accuracy(async_client: AsyncClient):
 async def test_preview_token_accepted_by_chat_from_dashboard_origin(async_client: AsyncClient):
     """Verifies chat endpoint accepts preview token with trusted dashboard Origin."""
     _, session_token = await create_user_and_token(async_client, name="Dashboard User")
-    biz = await create_business_for_user(async_client, session_token, name="Chat Preview Biz")
+    await create_business_for_user(async_client, session_token, name="Chat Preview Biz")
 
     # 1. Obtain preview token
     token_res = await async_client.post(
@@ -602,10 +602,10 @@ async def test_preview_token_not_invalidated_by_public_token_version_increment(
 
 
 @pytest.mark.asyncio
-async def test_preview_turn_propagates_signed_user_id_and_legacy_preview_produces_none(
+async def test_preview_turn_propagates_signed_user_id_and_rejects_missing_user_id(
     async_client: AsyncClient,
 ):
-    """Signed preview JWT propagates user_id to orchestrator; legacy preview token yields None."""
+    """Signed preview JWT propagates user_id to orchestrator; legacy preview token without user_id returns 401."""
     from unittest.mock import patch
     from app.services.chat_service import chat_service
 
@@ -652,6 +652,5 @@ async def test_preview_turn_propagates_signed_user_id_and_legacy_preview_produce
                 "Origin": "http://localhost:3000",
             },
         )
-        assert res_legacy.status_code == 200
-        legacy_turn_input = spy_handle_turn.call_args.kwargs["turn_input"]
-        assert legacy_turn_input.user_id is None
+        assert res_legacy.status_code == 401
+        assert spy_handle_turn.call_count == 1

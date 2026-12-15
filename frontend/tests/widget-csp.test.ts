@@ -10,6 +10,7 @@ import { NextRequest } from "next/server";
 import {
   FRAME_ANCESTORS_NONE,
   buildFrameAncestorsCsp,
+  buildWidgetEmbedCsp,
   normalizeWidgetOrigin,
   parsePublicEmbedConfigResponse,
   resolveServerBackendBaseUrl,
@@ -290,7 +291,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
 
           assert.strictEqual(
             res.headers.get("Content-Security-Policy"),
-            "frame-ancestors https://merchant.example"
+            buildWidgetEmbedCsp("frame-ancestors https://merchant.example")
           );
           assert.strictEqual(res.headers.get("X-Frame-Options"), null);
           assert.strictEqual(res.headers.get("Cache-Control"), "no-store");
@@ -308,7 +309,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
         async (calls) => {
           const res = await proxy(buildEmbedRequest({ parentOrigin: "https://merchant.example" }));
           assert.strictEqual(calls.length, 0);
-          assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+          assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
           assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
           assert.strictEqual(res.headers.get("Cache-Control"), "no-store");
         }
@@ -328,7 +329,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
             })
           );
           assert.strictEqual(calls.length, 0);
-          assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+          assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
           assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
           assert.strictEqual(res.headers.get("Cache-Control"), "no-store");
         }
@@ -347,7 +348,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
           }),
         async () => {
           const res = await proxy(buildEmbedRequest({ widgetId: VALID_WIDGET_ID }));
-          assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+          assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
           assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
           assert.strictEqual(res.headers.get("Cache-Control"), "no-store");
         }
@@ -376,7 +377,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
             const res = await proxy(
               buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: badOrigin })
             );
-            assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+            assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
             assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
             assert.strictEqual(res.headers.get("Cache-Control"), "no-store");
           }
@@ -403,7 +404,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
             const res = await proxy(
               buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: spoof })
             );
-            assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+            assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
             assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
           }
         }
@@ -417,7 +418,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
           const res = await proxy(
             buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "https://merchant.example" })
           );
-          assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+          assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
           assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
           assert.strictEqual(res.headers.get("Cache-Control"), "no-store");
         }
@@ -438,7 +439,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
           const res = await proxy(
             buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "https://merchant.example" })
           );
-          assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+          assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
           assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
         }
       );
@@ -458,7 +459,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
           const res = await proxy(
             buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "https://merchant.example" })
           );
-          assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+          assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
           assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
         }
       );
@@ -472,7 +473,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
             const res = await proxy(
               buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "https://merchant.example" })
             );
-            assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+            assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
             assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
             assert.strictEqual(res.headers.get("Cache-Control"), "no-store");
           }
@@ -487,7 +488,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
           const res = await proxy(
             buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "https://merchant.example" })
           );
-          assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+          assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
           assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
         }
       );
@@ -500,7 +501,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
           const res = await proxy(
             buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "https://merchant.example" })
           );
-          assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+          assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
           assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
         }
       );
@@ -527,7 +528,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
             const res = await proxy(
               buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "https://merchant.example" })
             );
-            assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+            assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
             assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
             assert.ok(!res.headers.get("Content-Security-Policy")?.includes("*"));
           }
@@ -541,7 +542,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
           const res = await proxy(
             buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "https://merchant.example" })
           );
-          assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+          assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
           assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
         }
       );
@@ -562,7 +563,10 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
           const first = await proxy(
             buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "https://merchant.example" })
           );
-          assert.strictEqual(first.headers.get("Content-Security-Policy"), "frame-ancestors https://merchant.example");
+          assert.strictEqual(
+            first.headers.get("Content-Security-Policy"),
+            buildWidgetEmbedCsp("frame-ancestors https://merchant.example")
+          );
           assert.strictEqual(first.headers.get("Cache-Control"), "no-store");
 
           // Business owner removes origin from allowed_origins
@@ -572,7 +576,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
             buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "https://merchant.example" })
           );
           assert.strictEqual(calls.length, 2);
-          assert.strictEqual(second.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+          assert.strictEqual(second.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
           assert.strictEqual(second.headers.get("X-Frame-Options"), "DENY");
           assert.strictEqual(second.headers.get("Cache-Control"), "no-store");
         }
@@ -684,7 +688,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
           );
           assert.strictEqual(
             allowedRes.headers.get("Content-Security-Policy"),
-            "frame-ancestors https://clinic.example.com"
+            buildWidgetEmbedCsp("frame-ancestors https://clinic.example.com")
           );
           assert.strictEqual(allowedRes.headers.get("X-Frame-Options"), null);
           assert.strictEqual(allowedRes.headers.get("Cache-Control"), "no-store");
@@ -694,7 +698,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
           const deniedRes = await proxy(
             buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "https://clinic.example.com" })
           );
-          assert.strictEqual(deniedRes.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+          assert.strictEqual(deniedRes.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
           assert.strictEqual(deniedRes.headers.get("X-Frame-Options"), "DENY");
           assert.strictEqual(deniedRes.headers.get("Cache-Control"), "no-store");
         });
@@ -718,7 +722,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
             const devOriginRes = await proxy(
               buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "http://localhost:3000" })
             );
-            assert.strictEqual(devOriginRes.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+            assert.strictEqual(devOriginRes.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
             assert.strictEqual(devOriginRes.headers.get("X-Frame-Options"), "DENY");
 
             const httpsOriginRes = await proxy(
@@ -726,7 +730,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
             );
             assert.strictEqual(
               httpsOriginRes.headers.get("Content-Security-Policy"),
-              "frame-ancestors https://clinic.example.com"
+              buildWidgetEmbedCsp("frame-ancestors https://clinic.example.com")
             );
             assert.strictEqual(httpsOriginRes.headers.get("X-Frame-Options"), null);
           }
@@ -765,7 +769,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
               const devRes = await proxy(
                 buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "http://127.0.0.1:4100" })
               );
-              assert.strictEqual(devRes.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+              assert.strictEqual(devRes.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
               assert.strictEqual(devRes.headers.get("X-Frame-Options"), "DENY");
             }
           );
@@ -880,7 +884,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
                 buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "https://merchant.example" })
               );
               assert.strictEqual(calls.length, 0);
-              assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+              assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
               assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
               assert.strictEqual(res.headers.get("Cache-Control"), "no-store");
             });
@@ -895,7 +899,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
           const res = await proxy(
             buildEmbedRequest({ widgetId: VALID_WIDGET_ID, parentOrigin: "https://merchant.example" })
           );
-          assert.strictEqual(res.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+          assert.strictEqual(res.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
           assert.strictEqual(res.headers.get("X-Frame-Options"), "DENY");
           assert.strictEqual(res.headers.get("Cache-Control"), "no-store");
         }
@@ -1080,7 +1084,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
           assert.strictEqual(allowedRes.headers.get(VERIFIED_WIDGET_CONTEXT_HEADER), null);
           assert.strictEqual(
             allowedRes.headers.get("Content-Security-Policy"),
-            "frame-ancestors https://merchant.example"
+            buildWidgetEmbedCsp("frame-ancestors https://merchant.example")
           );
 
           const forwardedHeader = allowedRes.headers.get(
@@ -1108,7 +1112,7 @@ describe("Phase 7B.1.3: Dynamic CSP & Next.js Proxy Frame Protection", () => {
             deniedRes.headers.get(`x-middleware-request-${VERIFIED_WIDGET_CONTEXT_HEADER}`),
             null
           );
-          assert.strictEqual(deniedRes.headers.get("Content-Security-Policy"), FRAME_ANCESTORS_NONE);
+          assert.strictEqual(deniedRes.headers.get("Content-Security-Policy"), buildWidgetEmbedCsp(FRAME_ANCESTORS_NONE));
         }
       );
 

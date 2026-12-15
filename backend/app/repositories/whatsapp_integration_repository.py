@@ -109,8 +109,9 @@ class WhatsAppIntegrationRepository:
         business_id: uuid.UUID,
         phone_number_id: str,
         only_active_business: bool = True,
+        check_conflict: bool = True,
     ) -> bool:
-        """Read-only check verifying active business ownership and `phone_number_id` availability."""
+        """Read-only check verifying active business ownership and optional `phone_number_id` availability."""
         if not business_id or not isinstance(business_id, uuid.UUID):
             raise ValueError("A valid business_id UUID is required.")
         clean_phone_id = _normalize_required_str(
@@ -125,14 +126,15 @@ class WhatsAppIntegrationRepository:
         if (await db.execute(biz_stmt)).scalar_one_or_none() is None:
             return False
 
-        conflict_stmt = select(WhatsAppIntegration.id).where(
-            WhatsAppIntegration.phone_number_id == clean_phone_id,
-            WhatsAppIntegration.business_id != business_id,
-        )
-        if (await db.execute(conflict_stmt)).scalar_one_or_none() is not None:
-            raise WhatsAppPhoneNumberConflictError(
-                "This WhatsApp phone_number_id is already linked to another business."
+        if check_conflict:
+            conflict_stmt = select(WhatsAppIntegration.id).where(
+                WhatsAppIntegration.phone_number_id == clean_phone_id,
+                WhatsAppIntegration.business_id != business_id,
             )
+            if (await db.execute(conflict_stmt)).scalar_one_or_none() is not None:
+                raise WhatsAppPhoneNumberConflictError(
+                    "This WhatsApp phone_number_id is already linked to another business."
+                )
         return True
 
     async def upsert_for_business(

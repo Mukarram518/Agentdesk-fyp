@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta, timezone
 import json
+import time
 from typing import Any, Optional
 import uuid
 
@@ -16,29 +17,35 @@ from app.core.redis import get_redis_client
 
 VOICE_SESSION_KEY_PREFIX = "ws:voice:sess:"
 VOICE_TOKEN_JTI_KEY_PREFIX = "ws:voice:jti:"
-VOICE_ACTIVE_SET_PREFIX = "ws:voice:active:"
+VOICE_ACTIVE_ZSET_PREFIX = "ws:voice:active_slots:"
+VOICE_ACTIVE_SET_PREFIX = VOICE_ACTIVE_ZSET_PREFIX
 
-# Atomic Lua script checking concurrency cap before inserting session_id into active set.
-# KEYS[1] = active set key
-# ARGV[1] = session_id, ARGV[2] = max_concurrent, ARGV[3] = ttl_seconds
+# Atomic Lua script pruning expired sessions before checking concurrency cap in a Redis ZSET.
+# KEYS[1] = active ZSET key
+# ARGV[1] = session_id, ARGV[2] = max_concurrent, ARGV[3] = now_ts, ARGV[4] = expires_at, ARGV[5] = key_ttl
 ACQUIRE_VOICE_SLOT_LUA = """
-local set_key = KEYS[1]
+local zset_key = KEYS[1]
 local session_id = ARGV[1]
 local max_concurrent = tonumber(ARGV[2])
-local ttl = tonumber(ARGV[3])
+local now_ts = tonumber(ARGV[3])
+local expires_at = tonumber(ARGV[4])
+local key_ttl = tonumber(ARGV[5])
 
-if redis.call("SISMEMBER", set_key, session_id) == 1 then
-    redis.call("EXPIRE", set_key, ttl)
-    return {1, redis.call("SCARD", set_key)}
+redis.call("ZREMRANGEBYSCORE", zset_key, "-inf", now_ts)
+
+if redis.call("ZSCORE", zset_key, session_id) then
+    redis.call("ZADD", zset_key, expires_at, session_id)
+    redis.call("EXPIRE", zset_key, key_ttl)
+    return {1, redis.call("ZCARD", zset_key)}
 end
 
-local current = redis.call("SCARD", set_key)
+local current = redis.call("ZCARD", zset_key)
 if current >= max_concurrent then
     return {0, current}
 end
 
-redis.call("SADD", set_key, session_id)
-redis.call("EXPIRE", set_key, ttl)
+redis.call("ZADD", zset_key, expires_at, session_id)
+redis.call("EXPIRE", zset_key, key_ttl)
 return {1, current + 1}
 """
 
@@ -71,7 +78,7 @@ class VoiceSessionStore:
         return f"{VOICE_TOKEN_JTI_KEY_PREFIX}{jti}"
 
     def _active_set_key(self, business_id: uuid.UUID) -> str:
-        return f"{VOICE_ACTIVE_SET_PREFIX}{business_id}"
+        return f"{VOICE_ACTIVE_ZSET_PREFIX}{business_id}"
 
     def _client(self, redis_client: Optional[Any] = None) -> Any:
         client = redis_client if redis_client is not None else get_redis_client()
@@ -208,22 +215,50 @@ class VoiceSessionStore:
         ttl_seconds: int,
         redis_client: Optional[Any] = None,
     ) -> bool:
-        """Atomically enforce per-business max active voice sessions."""
+        """Atomically enforce per-business max active voice sessions with per-slot expiry."""
         try:
             client = self._client(redis_client)
+            ttl = max(1, int(ttl_seconds))
+            now_ts = time.time()
+            expires_at = now_ts + ttl
+            key_ttl = max(30, ttl + 60)
             res = await client.eval(
                 ACQUIRE_VOICE_SLOT_LUA,
                 1,
                 self._active_set_key(business_id),
                 str(session_id),
                 int(max_concurrent),
-                max(30, int(ttl_seconds)),
+                now_ts,
+                expires_at,
+                key_ttl,
             )
             if isinstance(res, (list, tuple)) and res:
                 return int(res[0]) == 1
             return False
         except (RedisError, OSError, TimeoutError) as exc:
             logger.error("Redis unavailable checking voice concurrency error=%s", type(exc).__name__)
+            raise ServiceUnavailableError("redis", "Voice concurrency guard unavailable.") from exc
+
+    async def refresh_concurrent_slot(
+        self,
+        *,
+        business_id: uuid.UUID,
+        session_id: uuid.UUID,
+        ttl_seconds: int,
+        redis_client: Optional[Any] = None,
+    ) -> None:
+        """Extends the ZSET expiry deadline for an active connected voice session."""
+        try:
+            client = self._client(redis_client)
+            ttl = max(1, int(ttl_seconds))
+            now_ts = time.time()
+            expires_at = now_ts + ttl
+            key = self._active_set_key(business_id)
+            await client.zremrangebyscore(key, "-inf", now_ts)
+            await client.zadd(key, {str(session_id): expires_at})
+            await client.expire(key, max(30, ttl + 60))
+        except (RedisError, OSError, TimeoutError) as exc:
+            logger.error("Redis unavailable refreshing voice concurrency slot error=%s", type(exc).__name__)
             raise ServiceUnavailableError("redis", "Voice concurrency guard unavailable.") from exc
 
     async def count_active_sessions(
@@ -234,7 +269,9 @@ class VoiceSessionStore:
     ) -> int:
         try:
             client = self._client(redis_client)
-            return int(await client.scard(self._active_set_key(business_id)))
+            key = self._active_set_key(business_id)
+            await client.zremrangebyscore(key, "-inf", time.time())
+            return int(await client.zcard(key))
         except (RedisError, OSError, TimeoutError):
             return 0
 
@@ -247,7 +284,7 @@ class VoiceSessionStore:
     ) -> None:
         try:
             client = self._client(redis_client)
-            await client.srem(self._active_set_key(business_id), str(session_id))
+            await client.zrem(self._active_set_key(business_id), str(session_id))
             await client.delete(self._session_key(session_id))
         except Exception as exc:
             logger.warning("Failed releasing voice Redis session error=%s", type(exc).__name__)

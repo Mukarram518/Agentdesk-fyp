@@ -125,6 +125,13 @@ export class WhatsAppStore {
     this.setState({ ...INITIAL_WHATSAPP_STATE });
   };
 
+  reset = (): void => {
+    this.businessId = null;
+    this.tenantEpoch += 1;
+    this.inFlightStatusFetch = null;
+    this.setState({ ...INITIAL_WHATSAPP_STATE });
+  };
+
   fetchStatus = async (): Promise<WhatsAppIntegrationStatus | null> => {
     if (this.inFlightStatusFetch) {
       return this.inFlightStatusFetch;

@@ -228,7 +228,13 @@ async def test_successful_logout(async_client: AsyncClient):
 
     # Logout
     async_client.cookies.set(settings.SESSION_COOKIE_NAME, session_token)
-    logout_res = await async_client.post("/api/v1/auth/logout")
+    logout_res = await async_client.post(
+        "/api/v1/auth/logout",
+        headers={
+            "Origin": "http://localhost:3000",
+            "X-Requested-With": "XMLHttpRequest",
+        },
+    )
     assert logout_res.status_code == 200
     assert logout_res.json()["success"] is True
 

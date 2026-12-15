@@ -8,7 +8,6 @@ import logging
 from typing import Any, Dict, List, Optional
 import uuid
 
-import groq
 from groq import AsyncGroq
 from groq import (
     APIConnectionError,
@@ -21,7 +20,7 @@ from groq import (
     RateLimitError,
 )
 
-from app.core.config import get_settings
+from app.core.config import get_settings, unwrap_secret
 from app.providers.llm.base import LLMProvider
 from app.providers.llm.exceptions import (
     LLMAuthenticationError,
@@ -95,14 +94,15 @@ class GroqProvider(LLMProvider):
         if client is not None:
             self._client = client
         else:
-            resolved_key = api_key if api_key is not None else getattr(resolved_settings, "GROQ_API_KEY", None)
-            if not resolved_key or not resolved_key.strip():
+            raw_key = api_key if api_key is not None else getattr(resolved_settings, "GROQ_API_KEY", None)
+            resolved_key = unwrap_secret(raw_key)
+            if not resolved_key:
                 raise LLMAuthenticationError(
                     "GROQ_API_KEY is not configured. Please configure GROQ_API_KEY in environment or settings.",
                     provider_name=DEFAULT_GROQ_PROVIDER_NAME,
                 )
             self._client = AsyncGroq(
-                api_key=resolved_key.strip(),
+                api_key=resolved_key,
                 timeout=self._timeout_seconds,
                 max_retries=self._max_retries,
             )

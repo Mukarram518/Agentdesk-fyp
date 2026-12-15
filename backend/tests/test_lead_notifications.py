@@ -21,7 +21,7 @@ Covers all 15 Section 9 requirements against isolated `agentdesk_test`:
 from datetime import datetime, timezone
 import json
 import uuid
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock
 
 from arq.worker import Retry, create_worker
 import pytest
@@ -54,7 +54,7 @@ from app.services.lead_notification_service import (
     LeadNotificationStatus,
 )
 from app.services.lead_scoring import LeadQualificationSignals
-from app.services.lead_service import LeadService, lead_service
+from app.services.lead_service import lead_service
 from app.tools import AGENT_TOOL_ALLOWLISTS, create_tool_registry
 from app.worker.settings import WorkerSettings
 from app.worker.tasks import notify_owner_new_lead
@@ -159,10 +159,26 @@ async def test_mock_and_console_email_providers_and_factory():
     assert console_res.provider == "console"
 
     # Missing SMTP host / sender raises EmailConfigurationError safely
+    import base64
+    import os
+
     with pytest.raises(EmailConfigurationError):
         get_email_provider(
             settings=Settings(
+                _env_file=None,
                 ENVIRONMENT="production",
+                DEBUG=False,
+                SESSION_COOKIE_SECURE=True,
+                POSTGRES_PASSWORD="StrongDbPassword!987654",
+                FRONTEND_URL="https://app.agentdesk.example",
+                CORS_ORIGINS=["https://app.agentdesk.example"],
+                GOOGLE_REDIRECT_URI="https://api.agentdesk.example/api/v1/auth/google/callback",
+                GOOGLE_CALENDAR_REDIRECT_URI="https://api.agentdesk.example/api/v1/integrations/google-calendar/callback",
+                WIDGET_TOKEN_SECRET="prod-widget-secret-0123456789abcdef-long",
+                INTERNAL_WIDGET_CONFIG_SECRET="prod-internal-secret-0123456789abcdef-long",
+                BOOKING_CONFIRMATION_HMAC_SECRET="prod-booking-secret-0123456789abcdef-long",
+                VOICE_WS_TOKEN_SECRET="prod-voice-ws-secret-0123456789abcdef-long",
+                ENCRYPTION_KEY=base64.urlsafe_b64encode(os.urandom(32)).decode("ascii"),
                 EMAIL_PROVIDER="smtp",
                 EMAIL_SMTP_HOST="",
                 EMAIL_FROM="",

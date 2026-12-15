@@ -11,6 +11,7 @@ from app.api.dependencies.business import (
 )
 from app.core.database import get_db
 from app.core.logging import logger
+from app.core.rate_limit import enforce_knowledge_rate_limit
 from app.models.business import Business
 from app.models.business_member import BusinessMember
 from app.schemas.knowledge import (
@@ -48,7 +49,12 @@ async def create_faq(
     - Gracefully saves with embedding=None and embedding_stale=True if provider fails.
     - Never exposes raw embedding vectors in the response.
     """
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_knowledge_rate_limit(
+        membership.user_id,
+        business.id,
+        action="mutation",
+    )
 
     try:
         entry = await knowledge_service.create_faq(
@@ -136,7 +142,12 @@ async def upload_knowledge_file(
     - Enqueues background document extraction and embedding via ARQ.
     - Returns HTTP 202 Accepted with file metadata.
     """
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_knowledge_rate_limit(
+        membership.user_id,
+        business.id,
+        action="upload",
+    )
     arq_pool = getattr(request.app.state, "arq_pool", None)
 
     try:
@@ -260,7 +271,12 @@ async def delete_knowledge_file(
     - Removes physical storage file.
     - Returns HTTP 204 No Content with empty response body on success.
     """
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_knowledge_rate_limit(
+        membership.user_id,
+        business.id,
+        action="mutation",
+    )
 
     try:
         deleted = await knowledge_service.delete_file(
@@ -307,7 +323,12 @@ async def search_knowledge(
     - Excludes entries where embedding is NULL or embedding_stale is True.
     - Returns results ordered by cosine distance ascending (0.0 = identical; lower is closer).
     """
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_knowledge_rate_limit(
+        membership.user_id,
+        business.id,
+        action="search",
+    )
 
     try:
         search_results = await knowledge_service.search_knowledge(
@@ -408,7 +429,12 @@ async def update_faq(
     - If only tags or language change, preserves existing embedding without re-encoding.
     - Returns 404 if entry does not exist or belongs to another business.
     """
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_knowledge_rate_limit(
+        membership.user_id,
+        business.id,
+        action="mutation",
+    )
 
     update_kwargs = {}
     if payload.question is not None or "question" in payload.model_fields_set:
@@ -459,7 +485,12 @@ async def delete_faq(
     - Returns HTTP 204 No Content with an empty response body on success.
     - Returns 404 if entry does not exist or belongs to another business.
     """
-    business, _ = business_and_member
+    business, membership = business_and_member
+    await enforce_knowledge_rate_limit(
+        membership.user_id,
+        business.id,
+        action="mutation",
+    )
 
     deleted = await knowledge_service.delete_faq(
         db=db,

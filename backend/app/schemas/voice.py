@@ -48,6 +48,30 @@ class VoiceSessionCreateResponse(BaseModel):
     tts_provider: str
 
 
+ALLOWED_VOICE_ENCODINGS = frozenset(
+    {"linear16", "opus", "mulaw", "alaw", "flac", "mp3", "ogg-opus", "webm-opus"}
+)
+
+ALLOWED_VOICE_CONTENT_TYPES = frozenset(
+    {
+        "audio/webm",
+        "audio/webm;codecs=opus",
+        "audio/ogg",
+        "audio/ogg;codecs=opus",
+        "audio/wav",
+        "audio/x-wav",
+        "audio/wave",
+        "audio/mpeg",
+        "audio/mp3",
+        "audio/mp4",
+        "audio/flac",
+        "audio/l16",
+        "audio/pcm",
+        "application/octet-stream",
+    }
+)
+
+
 class VoiceClientControlMessage(BaseModel):
     """Validated JSON control message sent by the browser over /ws/v1/voice."""
 
@@ -55,10 +79,39 @@ class VoiceClientControlMessage(BaseModel):
 
     type: Literal["start", "utterance_end", "interrupt", "stop", "ping"]
     language: Optional[str] = None
-    encoding: Optional[str] = None
-    content_type: Optional[str] = None
+    encoding: Optional[str] = Field(default=None, max_length=64)
+    content_type: Optional[str] = Field(default=None, max_length=64)
     sample_rate: Optional[int] = Field(default=None, ge=8000, le=48000)
     simulated_transcript: Optional[str] = Field(default=None, max_length=2000)
+
+    @field_validator("encoding")
+    @classmethod
+    def validate_encoding(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        if not isinstance(v, str) or any(ord(c) < 32 or ord(c) == 127 for c in v):
+            raise ValueError("Invalid audio encoding format.")
+        cleaned = v.strip().lower()
+        if not cleaned:
+            return None
+        if len(cleaned) > 64 or cleaned not in ALLOWED_VOICE_ENCODINGS:
+            raise ValueError("Unsupported voice audio encoding.")
+        return cleaned
+
+    @field_validator("content_type")
+    @classmethod
+    def validate_content_type(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        if not isinstance(v, str) or any(ord(c) < 32 or ord(c) == 127 for c in v):
+            raise ValueError("Invalid audio content_type format.")
+        cleaned = v.strip().lower()
+        if not cleaned:
+            return None
+        normalized = ";".join(part.strip() for part in cleaned.split(";") if part.strip())
+        if len(normalized) > 64 or normalized not in ALLOWED_VOICE_CONTENT_TYPES:
+            raise ValueError("Unsupported voice audio content_type.")
+        return normalized
 
     @field_validator("language")
     @classmethod

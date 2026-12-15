@@ -17,6 +17,7 @@ import type {
   LeadStatusUpdate,
 } from "@/types/leads";
 import { apiClient, type ApiClient } from "@/lib/api/client";
+import { registerSessionCacheCleaner } from "@/lib/auth/session-cleanup";
 import { BusinessContext } from "@/lib/business/BusinessContext";
 import {
   buildLeadDetailQueryKey,
@@ -30,6 +31,16 @@ import {
 export const LeadContext = createContext<LeadStore | null>(null);
 
 const sharedStoresByClient = new WeakMap<ApiClient, Map<string, LeadStore>>();
+
+registerSessionCacheCleaner((client) => {
+  const byBiz = sharedStoresByClient.get(client);
+  if (!byBiz) return;
+  for (const store of byBiz.values()) {
+    store.reset();
+  }
+  byBiz.clear();
+  sharedStoresByClient.delete(client);
+});
 
 /**
  * Resolves a shared tenant-scoped LeadStore for a given (ApiClient, businessId) pair,

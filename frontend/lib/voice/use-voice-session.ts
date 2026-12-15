@@ -1,12 +1,17 @@
 "use client";
 
 import { useEffect, useSyncExternalStore } from "react";
+import { registerSessionCacheCleaner } from "@/lib/auth/session-cleanup";
 import {
   defaultVoiceStore,
   VoiceStore,
   type VoiceSimulatorState,
 } from "@/lib/voice/voice-store";
 import type { VoiceLanguage } from "@/types/voice";
+
+registerSessionCacheCleaner(() => {
+  defaultVoiceStore.resetSession();
+});
 
 export function useVoiceSession(
   businessId: string | null,
