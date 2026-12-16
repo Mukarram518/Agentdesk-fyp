@@ -5,7 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/AppShell";
 import { Badge } from "@/components/ui/Badge";
-import { Button } from "@/components/ui/Button";
+import { Button, getButtonClasses } from "@/components/ui/Button";
 import { ConversationsIcon } from "@/components/ui/icons";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { useBusiness } from "@/lib/business/BusinessContext";
@@ -58,6 +58,10 @@ export default function DashboardPage() {
     user?.full_name ||
     (user?.email ? user.email.split("@")[0] : "Business Owner");
 
+  const hour = new Date().getHours();
+  const timeGreeting =
+    hour < 12 ? "Good morning" : hour < 17 ? "Good afternoon" : "Good evening";
+
   return (
     <AppShell
       activeItem="dashboard"
@@ -68,17 +72,20 @@ export default function DashboardPage() {
         <section className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-main-text">
-              Good morning, {displayName}
+              {timeGreeting}, {displayName}
             </h2>
             <p className="text-sm text-secondary-text mt-1">
-              Here&apos;s what&apos;s happening with your business.
+              Here&apos;s what&apos;s happening with{" "}
+              {currentBusiness ? currentBusiness.name : "your business"}.
             </p>
           </div>
 
-          <div className="flex items-center gap-2.5">
-            <Badge variant="cherry" className="text-xs py-1 px-3">
-              {currentBusiness ? currentBusiness.name : "Workspace Initialized"}
-            </Badge>
+          <div className="flex items-center gap-2.5 flex-wrap">
+            {!currentBusiness && (
+              <Badge variant="outline" className="text-xs py-1 px-3">
+                Setup Needed
+              </Badge>
+            )}
             {canAccessOwnerActions && (
               <Button
                 variant="primary"
@@ -90,10 +97,15 @@ export default function DashboardPage() {
                 Preview Chat
               </Button>
             )}
-            <Link href="/settings">
-              <Button variant="secondary" size="sm" className="text-xs">
-                Workspace Settings
-              </Button>
+            <Link
+              href="/settings"
+              className={getButtonClasses({
+                variant: "secondary",
+                size: "sm",
+                className: "text-xs",
+              })}
+            >
+              Workspace Settings
             </Link>
           </div>
         </section>

@@ -4,16 +4,19 @@ from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
-from sqlalchemy import case, func, select
+from sqlalchemy import case, exists, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from app.core.validators import build_contains_ilike_pattern
+from app.models.appointment import Appointment
 from app.models.conversation import (
     Conversation,
     ConversationChannel,
     ConversationStatus,
 )
+from app.models.lead import Lead
 from app.models.message import Message
 
 
@@ -288,6 +291,7 @@ class ConversationRepository:
         channel: Optional[str] = None,
         language: Optional[str] = None,
         status: Optional[str] = None,
+        q: Optional[str] = None,
         date_from: Optional[datetime] = None,
         date_to: Optional[datetime] = None,
         sort: str = "started_at",
@@ -313,6 +317,44 @@ class ConversationRepository:
             conditions.append(Conversation.language == language.strip().lower())
         if status is not None:
             conditions.append(Conversation.status == status.strip().lower())
+        if q is not None and q.strip():
+            pattern = build_contains_ilike_pattern(q.strip())
+            conditions.append(
+                or_(
+                    Conversation.summary.ilike(pattern, escape="\\"),
+                    Conversation.external_contact_id.ilike(pattern, escape="\\"),
+                    exists(
+                        select(Message.id).where(
+                            Message.business_id == business_id,
+                            Message.conversation_id == Conversation.id,
+                            Message.content.ilike(pattern, escape="\\"),
+                        )
+                    ),
+                    exists(
+                        select(Lead.id).where(
+                            Lead.business_id == business_id,
+                            Lead.conversation_id == Conversation.id,
+                            or_(
+                                Lead.name.ilike(pattern, escape="\\"),
+                                Lead.contact.ilike(pattern, escape="\\"),
+                                Lead.need.ilike(pattern, escape="\\"),
+                            ),
+                        )
+                    ),
+                    exists(
+                        select(Appointment.id).where(
+                            Appointment.business_id == business_id,
+                            Appointment.conversation_id == Conversation.id,
+                            or_(
+                                Appointment.customer_name.ilike(pattern, escape="\\"),
+                                Appointment.customer_phone.ilike(pattern, escape="\\"),
+                                Appointment.customer_email.ilike(pattern, escape="\\"),
+                                Appointment.service.ilike(pattern, escape="\\"),
+                            ),
+                        )
+                    ),
+                )
+            )
         if date_from is not None:
             conditions.append(Conversation.started_at >= date_from)
         if date_to is not None:
@@ -398,6 +440,42 @@ class ConversationRepository:
             for conv in conversations
         ]
         return enriched, total
+
+    async def get_linked_context_for_conversations(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        conversation_ids: List[uuid.UUID],
+    ) -> Tuple[Dict[uuid.UUID, Lead], Dict[uuid.UUID, List[Appointment]]]:
+        """Batch-fetches tenant-scoped linked Lead and Appointment records for conversation IDs."""
+        _validate_business_id(business_id)
+        if not conversation_ids:
+            return {}, {}
+
+        leads_stmt = select(Lead).where(
+            Lead.business_id == business_id,
+            Lead.conversation_id.in_(conversation_ids),
+        )
+        leads_by_conv: Dict[uuid.UUID, Lead] = {}
+        for lead in (await db.execute(leads_stmt)).scalars().all():
+            if lead.conversation_id is not None and lead.conversation_id not in leads_by_conv:
+                leads_by_conv[lead.conversation_id] = lead
+
+        appts_stmt = (
+            select(Appointment)
+            .where(
+                Appointment.business_id == business_id,
+                Appointment.conversation_id.in_(conversation_ids),
+            )
+            .order_by(Appointment.scheduled_at.desc(), Appointment.id.desc())
+        )
+        appts_by_conv: Dict[uuid.UUID, List[Appointment]] = {}
+        for appt in (await db.execute(appts_stmt)).scalars().all():
+            if appt.conversation_id is not None:
+                appts_by_conv.setdefault(appt.conversation_id, []).append(appt)
+
+        return leads_by_conv, appts_by_conv
 
     async def get_dashboard_counts(
         self,

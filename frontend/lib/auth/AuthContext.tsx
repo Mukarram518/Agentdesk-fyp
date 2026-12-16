@@ -1,7 +1,16 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from "react";
-import type { AuthUser, LoginPayload, RegisterPayload } from "@/types/auth";
+import type {
+  AuthResponse,
+  AuthUser,
+  LoginPayload,
+  RegisterPayload,
+  ResendVerificationPayload,
+  ResendVerificationResponse,
+  VerifyEmailPayload,
+  VerifyEmailResponse,
+} from "@/types/auth";
 import { apiClient } from "@/lib/api/client";
 import { clearAllSessionCaches } from "./session-cleanup";
 
@@ -9,8 +18,15 @@ interface AuthContextType {
   user: AuthUser | null;
   isLoading: boolean;
   isAuthenticated: boolean;
-  login: (payload: LoginPayload) => Promise<void>;
-  register: (payload: RegisterPayload) => Promise<void>;
+  requiresVerification: boolean;
+  verificationEmailSent: boolean;
+  verificationCooldownSeconds: number;
+  login: (payload: LoginPayload) => Promise<AuthResponse>;
+  register: (payload: RegisterPayload) => Promise<AuthResponse>;
+  verifyEmail: (payload: VerifyEmailPayload) => Promise<VerifyEmailResponse>;
+  resendVerification: (
+    payload?: ResendVerificationPayload
+  ) => Promise<ResendVerificationResponse>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
 }
@@ -20,6 +36,8 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
+  const [verificationEmailSent, setVerificationEmailSent] = useState<boolean>(true);
+  const [verificationCooldownSeconds, setVerificationCooldownSeconds] = useState<number>(0);
   const isMountedRef = useRef<boolean>(true);
 
   useEffect(() => {
@@ -62,29 +80,49 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     };
   }, [refreshUser]);
 
-  const login = async (payload: LoginPayload) => {
+  const login = async (payload: LoginPayload): Promise<AuthResponse> => {
     setIsLoading(true);
     try {
       const res = await apiClient.login(payload);
       setUser(res.user);
+      setVerificationEmailSent(res.verification_email_sent ?? true);
+      setVerificationCooldownSeconds(res.cooldown_seconds ?? 0);
+      return res;
     } finally {
       setIsLoading(false);
     }
   };
 
-  const register = async (payload: RegisterPayload) => {
+  const register = async (payload: RegisterPayload): Promise<AuthResponse> => {
     setIsLoading(true);
     try {
-      await apiClient.register(payload);
-      // Auto-login after successful registration
-      const loginRes = await apiClient.login({
-        email: payload.email,
-        password: payload.password,
-      });
-      setUser(loginRes.user);
+      const res = await apiClient.register(payload);
+      setUser(res.user);
+      setVerificationEmailSent(res.verification_email_sent ?? true);
+      setVerificationCooldownSeconds(res.cooldown_seconds ?? 0);
+      return res;
     } finally {
       setIsLoading(false);
     }
+  };
+
+  const verifyEmail = async (payload: VerifyEmailPayload): Promise<VerifyEmailResponse> => {
+    const res = await apiClient.verifyEmail(payload);
+    if (res.verified && !res.requires_login && res.user) {
+      setUser(res.user);
+      setVerificationCooldownSeconds(0);
+      setVerificationEmailSent(true);
+    }
+    return res;
+  };
+
+  const resendVerification = async (
+    payload?: ResendVerificationPayload
+  ): Promise<ResendVerificationResponse> => {
+    const res = await apiClient.resendVerification(payload);
+    setVerificationEmailSent(true);
+    setVerificationCooldownSeconds(res.cooldown_seconds ?? 60);
+    return res;
   };
 
   const logout = async () => {
@@ -97,6 +135,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     } finally {
       clearAllSessionCaches(apiClient);
       setUser(null);
+      setVerificationCooldownSeconds(0);
+      setVerificationEmailSent(true);
       setIsLoading(false);
     }
   };
@@ -106,9 +146,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         isLoading,
-        isAuthenticated: !!user,
+        isAuthenticated: Boolean(user && user.verified),
+        requiresVerification: Boolean(user && !user.verified),
+        verificationEmailSent,
+        verificationCooldownSeconds,
         login,
         register,
+        verifyEmail,
+        resendVerification,
         logout,
         refreshUser,
       }}

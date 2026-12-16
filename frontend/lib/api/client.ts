@@ -11,10 +11,28 @@ import type {
   AuthResponse,
   LogoutResponse,
   GoogleAuthUrlResponse,
+  VerifyEmailPayload,
+  VerifyEmailResponse,
+  ResendVerificationPayload,
+  ResendVerificationResponse,
+  ForgotPasswordPayload,
+  ForgotPasswordResponse,
+  ValidateResetTokenPayload,
+  ValidateResetTokenResponse,
+  ResetPasswordPayload,
+  ResetPasswordResponse,
 } from "@/types/auth";
 import type {
   BusinessCreatePayload,
+  BusinessNotificationEmailUpdatePayload,
+  BusinessNotificationSettings,
+  BusinessNotificationVerificationSendResponse,
+  BusinessNotificationVerifyPayload,
   BusinessResponse,
+  BusinessUpdatePayload,
+  BusinessWidgetOriginsUpdatePayload,
+  BusinessWidgetRotateResponse,
+  BusinessWidgetSettings,
 } from "@/types/business";
 import type {
   AgentConfigResponse,
@@ -80,6 +98,16 @@ import type {
   AnalyticsSummaryResponse,
   AnalyticsTimeseriesResponse,
 } from "@/types/analytics";
+import type {
+  ListNotificationsParams,
+  NotificationItem,
+  NotificationListResponse,
+  NotificationMarkAllReadResponse,
+  NotificationPreferences,
+  NotificationPreferencesUpdatePayload,
+  NotificationUnreadCountResponse,
+} from "@/types/notifications";
+import type { GlobalSearchParams, GlobalSearchResponse } from "@/types/search";
 import {
   ApiHttpError,
   ApiNetworkError,
@@ -96,11 +124,24 @@ export type {
   AuthResponse,
   LogoutResponse,
   GoogleAuthUrlResponse,
+  VerifyEmailPayload,
+  VerifyEmailResponse,
+  ResendVerificationPayload,
+  ResendVerificationResponse,
+  ForgotPasswordPayload,
+  ForgotPasswordResponse,
+  ValidateResetTokenPayload,
+  ValidateResetTokenResponse,
+  ResetPasswordPayload,
+  ResetPasswordResponse,
 } from "@/types/auth";
 export type {
   BusinessCreatePayload,
   BusinessResponse,
   Business,
+  BusinessWidgetOriginsUpdatePayload,
+  BusinessWidgetRotateResponse,
+  BusinessWidgetSettings,
 } from "@/types/business";
 export type {
   AgentConfigResponse,
@@ -511,6 +552,36 @@ export class ApiClient {
     return this.post<AuthResponse>("/api/v1/auth/login", payload);
   }
 
+  async verifyEmail(payload: VerifyEmailPayload): Promise<VerifyEmailResponse> {
+    return this.post<VerifyEmailResponse>("/api/v1/auth/verify-email", payload);
+  }
+
+  async resendVerification(
+    payload?: ResendVerificationPayload
+  ): Promise<ResendVerificationResponse> {
+    return this.post<ResendVerificationResponse>(
+      "/api/v1/auth/resend-verification",
+      payload ?? {}
+    );
+  }
+
+  async forgotPassword(payload: ForgotPasswordPayload): Promise<ForgotPasswordResponse> {
+    return this.post<ForgotPasswordResponse>("/api/v1/auth/forgot-password", payload);
+  }
+
+  async validateResetToken(
+    payload: ValidateResetTokenPayload
+  ): Promise<ValidateResetTokenResponse> {
+    return this.post<ValidateResetTokenResponse>(
+      "/api/v1/auth/reset-password/validate",
+      payload
+    );
+  }
+
+  async resetPassword(payload: ResetPasswordPayload): Promise<ResetPasswordResponse> {
+    return this.post<ResetPasswordResponse>("/api/v1/auth/reset-password", payload);
+  }
+
   async logout(): Promise<LogoutResponse> {
     return this.post<LogoutResponse>("/api/v1/auth/logout");
   }
@@ -539,8 +610,61 @@ export class ApiClient {
     return this.get<BusinessResponse>("/api/v1/businesses/current", { cache: "no-store" });
   }
 
+  async updateCurrentBusiness(payload: BusinessUpdatePayload): Promise<BusinessResponse> {
+    return this.patch<BusinessResponse>("/api/v1/businesses/current", payload);
+  }
+
+  async getNotificationSettings(): Promise<BusinessNotificationSettings> {
+    return this.get<BusinessNotificationSettings>(
+      "/api/v1/businesses/current/notification-settings",
+      { cache: "no-store" }
+    );
+  }
+
+  async updateNotificationSettings(
+    payload: BusinessNotificationEmailUpdatePayload
+  ): Promise<BusinessNotificationSettings> {
+    return this.patch<BusinessNotificationSettings>(
+      "/api/v1/businesses/current/notification-settings",
+      payload
+    );
+  }
+
+  async sendNotificationEmailVerification(): Promise<BusinessNotificationVerificationSendResponse> {
+    return this.post<BusinessNotificationVerificationSendResponse>(
+      "/api/v1/businesses/current/notification-email/send-verification"
+    );
+  }
+
+  async verifyNotificationEmail(
+    payload: BusinessNotificationVerifyPayload
+  ): Promise<BusinessNotificationSettings> {
+    return this.post<BusinessNotificationSettings>(
+      "/api/v1/businesses/current/notification-email/verify",
+      payload
+    );
+  }
+
   async getBusinessById(businessId: string): Promise<BusinessResponse> {
     return this.get<BusinessResponse>(`/api/v1/businesses/${businessId}`, { cache: "no-store" });
+  }
+
+  async getWidgetSettings(): Promise<BusinessWidgetSettings> {
+    return this.get<BusinessWidgetSettings>("/api/v1/businesses/current/widget", {
+      cache: "no-store",
+    });
+  }
+
+  async updateWidgetOrigins(
+    payload: BusinessWidgetOriginsUpdatePayload
+  ): Promise<BusinessWidgetSettings> {
+    return this.put<BusinessWidgetSettings>("/api/v1/businesses/current/widget", payload);
+  }
+
+  async rotateWidgetId(): Promise<BusinessWidgetRotateResponse> {
+    return this.post<BusinessWidgetRotateResponse>(
+      "/api/v1/businesses/current/widget/rotate"
+    );
   }
 
   // Agent Configuration API methods
@@ -880,6 +1004,7 @@ export class ApiClient {
           channel: filters.channel ?? undefined,
           language: filters.language ?? undefined,
           status: filters.status ?? undefined,
+          q: filters.q ?? undefined,
           date_from: filters.date_from ?? undefined,
           date_to: filters.date_to ?? undefined,
           sort: filters.sort ?? undefined,
@@ -983,6 +1108,77 @@ export class ApiClient {
             limit: params.limit ?? undefined,
           }
         : undefined,
+      cache: "no-store",
+    });
+  }
+
+  // =====================================================================
+  // Owner Notifications & Preferences Endpoints (Phase 17 Stage 2)
+  // =====================================================================
+
+  async listNotifications(
+    params?: ListNotificationsParams
+  ): Promise<NotificationListResponse> {
+    return this.get<NotificationListResponse>("/api/v1/notifications", {
+      params: params
+        ? {
+            unread_only: params.unread_only ?? undefined,
+            event_type: params.event_type ?? undefined,
+            limit: params.limit ?? undefined,
+            offset: params.offset ?? undefined,
+          }
+        : undefined,
+      cache: "no-store",
+    });
+  }
+
+  async getUnreadNotificationCount(): Promise<NotificationUnreadCountResponse> {
+    return this.get<NotificationUnreadCountResponse>(
+      "/api/v1/notifications/unread-count",
+      { cache: "no-store" }
+    );
+  }
+
+  async markNotificationRead(notificationId: string): Promise<NotificationItem> {
+    return this.post<NotificationItem>(
+      `/api/v1/notifications/${notificationId}/read`
+    );
+  }
+
+  async markAllNotificationsRead(): Promise<NotificationMarkAllReadResponse> {
+    return this.post<NotificationMarkAllReadResponse>(
+      "/api/v1/notifications/read-all"
+    );
+  }
+
+  async getNotificationPreferences(): Promise<NotificationPreferences> {
+    return this.get<NotificationPreferences>(
+      "/api/v1/notifications/preferences",
+      { cache: "no-store" }
+    );
+  }
+
+  async updateNotificationPreferences(
+    payload: NotificationPreferencesUpdatePayload
+  ): Promise<NotificationPreferences> {
+    return this.patch<NotificationPreferences>(
+      "/api/v1/notifications/preferences",
+      payload
+    );
+  }
+
+  // =====================================================================
+  // Owner Global Search Endpoint (Phase 17 Stage 3)
+  // =====================================================================
+
+  async globalSearch(
+    params: GlobalSearchParams
+  ): Promise<GlobalSearchResponse> {
+    return this.get<GlobalSearchResponse>("/api/v1/search", {
+      params: {
+        q: params.q,
+        limit: params.limit ?? undefined,
+      },
       cache: "no-store",
     });
   }

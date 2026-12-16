@@ -36,8 +36,9 @@ export function EmptyState({
       </p>
       {actionText && (
         <button
+          type="button"
           onClick={onAction}
-          className="text-xs font-medium text-cherry hover:text-cherry-hover hover:underline flex items-center gap-1 transition"
+          className="text-xs font-medium text-cherry hover:text-cherry-hover hover:underline flex items-center gap-1 transition rounded-md px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40"
         >
           {actionText} &rarr;
         </button>

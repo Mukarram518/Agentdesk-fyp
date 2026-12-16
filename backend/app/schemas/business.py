@@ -1,11 +1,15 @@
 """Pydantic schemas for business entities and onboarding."""
 
-import re
-import uuid
 from datetime import datetime
+import uuid
 from typing import Any, Dict, List, Optional
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.validators import (
+    MAX_APPOINTMENT_DURATION_MINUTES,
+    normalize_email_or_raise,
+    validate_and_normalize_slug,
+)
 from app.core.widget_auth import validate_allowed_origins
 from app.models.business import (
     validate_business_timezone,
@@ -48,20 +52,7 @@ class BusinessCreate(BaseModel):
     @classmethod
     def validate_slug(cls, v: Optional[str]) -> Optional[str]:
         """Normalizes and validates user-supplied slug if provided."""
-        if v is None:
-            return None
-        cleaned = v.strip().lower()
-        if not cleaned:
-            return None
-        if len(cleaned) < 2:
-            raise ValueError("Business slug must be at least 2 characters.")
-        if len(cleaned) > 100:
-            raise ValueError("Business slug cannot exceed 100 characters.")
-        if not re.match(r"^[a-z0-9]+(?:-[a-z0-9]+)*$", cleaned):
-            raise ValueError(
-                "Business slug must contain only lowercase alphanumeric characters and hyphens."
-            )
-        return cleaned
+        return validate_and_normalize_slug(v)
 
 
 # Backward-compatible alias matching project request conventions
@@ -79,6 +70,22 @@ class BusinessResponse(BaseModel):
         None,
         description="The authenticated user's role in this business ('owner', 'admin', 'member')",
     )
+    notification_email: Optional[str] = Field(
+        default=None,
+        description="Optional owner-configured notification recipient email (returned to business owners).",
+    )
+    notification_email_verified: bool = Field(
+        default=False,
+        description="Whether a configured alternative notification_email has been verified.",
+    )
+    timezone: Optional[str] = Field(
+        default=None,
+        description="Canonical IANA timezone identifier for the business.",
+    )
+    default_appointment_duration_minutes: Optional[int] = Field(
+        default=None,
+        description="Default appointment slot duration in minutes.",
+    )
     created_at: datetime
     updated_at: datetime
 
@@ -92,15 +99,176 @@ class BusinessResponse(BaseModel):
         cls, business, role: Optional[str] = None
     ) -> "BusinessResponse":
         """Factory method constructing BusinessResponse from an ORM Business model."""
+        is_owner = role == "owner"
         return cls(
             id=business.id,
             name=business.name,
             slug=business.slug,
             is_active=business.is_active,
             role=role,
+            notification_email=(
+                getattr(business, "notification_email", None) if is_owner else None
+            ),
+            notification_email_verified=(
+                bool(getattr(business, "notification_email_verified", False))
+                if is_owner
+                else False
+            ),
+            timezone=getattr(business, "timezone", None),
+            default_appointment_duration_minutes=getattr(
+                business, "default_appointment_duration_minutes", None
+            ),
             created_at=business.created_at,
             updated_at=business.updated_at,
         )
+
+
+def _normalize_optional_notification_email(value: object) -> Optional[str]:
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        raise ValueError("Notification email must be a string or null.")
+    cleaned = value.strip()
+    if not cleaned:
+        return None
+    return normalize_email_or_raise(cleaned, field_name="Notification email")
+
+
+class BusinessUpdate(BaseModel):
+    """Owner payload for PATCH /api/v1/businesses/current."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    name: Optional[str] = Field(
+        default=None,
+        min_length=2,
+        max_length=255,
+        description="Updated business display name.",
+    )
+    notification_email: Optional[str] = Field(
+        default=None,
+        max_length=254,
+        description="Separately configurable notification recipient email (null clears back to owner login email).",
+    )
+    timezone: Optional[str] = Field(
+        default=None,
+        description="Canonical IANA timezone identifier.",
+    )
+    default_appointment_duration_minutes: Optional[int] = Field(
+        default=None,
+        gt=0,
+        le=MAX_APPOINTMENT_DURATION_MINUTES,
+        description="Default positive appointment duration in minutes (1-1440).",
+    )
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Business name must be at least 2 characters.")
+        if len(cleaned) > 255:
+            raise ValueError("Business name cannot exceed 255 characters.")
+        return cleaned
+
+    @field_validator("notification_email", mode="before")
+    @classmethod
+    def validate_notification_email(cls, v: object) -> Optional[str]:
+        return _normalize_optional_notification_email(v)
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone_value(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        return validate_business_timezone(v)
+
+    @field_validator("default_appointment_duration_minutes", mode="before")
+    @classmethod
+    def reject_bool_duration(cls, v: object) -> object:
+        if v is None:
+            return None
+        if isinstance(v, bool):
+            raise ValueError("default_appointment_duration_minutes must be a positive integer.")
+        return v
+
+    @model_validator(mode="after")
+    def validate_non_empty_update(self) -> "BusinessUpdate":
+        if not self.model_fields_set:
+            raise ValueError("At least one business setting must be provided.")
+        for required_field in ("name", "timezone", "default_appointment_duration_minutes"):
+            if required_field in self.model_fields_set and getattr(self, required_field) is None:
+                raise ValueError(f"{required_field} cannot be null.")
+        return self
+
+
+class BusinessNotificationEmailUpdate(BaseModel):
+    """Owner payload for setting or clearing the business notification recipient email."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    notification_email: Optional[str] = Field(
+        ...,
+        max_length=254,
+        description="Alternative notification email, or null/empty to use owner's login email.",
+    )
+
+    @field_validator("notification_email", mode="before")
+    @classmethod
+    def validate_notification_email(cls, v: object) -> Optional[str]:
+        return _normalize_optional_notification_email(v)
+
+
+class BusinessNotificationEmailVerifyRequest(BaseModel):
+    """Owner payload for confirming verification of an alternative notification email."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    token: str = Field(
+        ...,
+        min_length=16,
+        max_length=256,
+        description="Verification token/code sent to the configured alternative notification email.",
+    )
+
+    @field_validator("token")
+    @classmethod
+    def validate_token(cls, v: str) -> str:
+        cleaned = v.strip()
+        if len(cleaned) < 16 or any(ch.isspace() for ch in cleaned):
+            raise ValueError("Verification token format is invalid.")
+        return cleaned
+
+
+class BusinessNotificationSettingsResponse(BaseModel):
+    """Owner-facing safe summary of independent notification, login, and calendar emails."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    business_id: uuid.UUID
+    notification_email: Optional[str] = None
+    notification_email_verified: bool = False
+    notification_email_verified_at: Optional[datetime] = None
+    suggested_login_email: Optional[str] = None
+    effective_recipient_email: Optional[str] = None
+    delivery_enabled: bool = True
+    verification_required: bool = False
+    pending_verification: bool = False
+    google_calendar_account_email: Optional[str] = None
+    updated_at: datetime
+
+
+class BusinessNotificationEmailVerificationSendResponse(BaseModel):
+    """Response returned after dispatching an alternative notification email verification link/code."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sent: bool
+    recipient_email: str
+    expires_in_minutes: int
+    message: str
 
 
 class BusinessWidgetSettingsResponse(BaseModel):
@@ -263,7 +431,8 @@ class BusinessBookingSettingsUpdate(BaseModel):
     default_appointment_duration_minutes: Optional[int] = Field(
         default=None,
         gt=0,
-        description="Default positive appointment duration in minutes.",
+        le=MAX_APPOINTMENT_DURATION_MINUTES,
+        description="Default positive appointment duration in minutes (1-1440).",
     )
 
     @field_validator("timezone")

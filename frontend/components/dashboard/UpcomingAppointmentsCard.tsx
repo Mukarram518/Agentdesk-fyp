@@ -4,7 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { Card, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
-import { Button } from "@/components/ui/Button";
+import { getButtonClasses } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { AppointmentsIcon } from "@/components/ui/icons";
 import {
@@ -89,15 +89,17 @@ export function UpcomingAppointmentsCard({
           </div>
 
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-border-soft">
-            <Link href="/appointments/settings">
-              <Button type="button" variant="outline" size="sm">
-                Booking Hours
-              </Button>
+            <Link
+              href="/appointments/settings"
+              className={getButtonClasses({ variant: "outline", size: "sm" })}
+            >
+              Booking Hours
             </Link>
-            <Link href="/appointments">
-              <Button type="button" variant="primary" size="sm">
-                View Appointments
-              </Button>
+            <Link
+              href="/appointments"
+              className={getButtonClasses({ variant: "primary", size: "sm" })}
+            >
+              View Appointments
             </Link>
           </div>
         </div>
@@ -109,10 +111,11 @@ export function UpcomingAppointmentsCard({
             description="Future confirmed, pending, and rescheduled appointments coordinated by your AI agent will appear here."
           />
           <div className="mt-3 flex justify-center">
-            <Link href="/appointments/settings">
-              <Button type="button" variant="outline" size="sm">
-                Configure booking hours →
-              </Button>
+            <Link
+              href="/appointments/settings"
+              className={getButtonClasses({ variant: "outline", size: "sm" })}
+            >
+              Configure booking hours →
             </Link>
           </div>
         </div>

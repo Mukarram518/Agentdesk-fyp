@@ -4,6 +4,11 @@
  * Never stores access tokens in response types or exposes client-supplied business IDs.
  */
 
+import {
+  normalizePakistaniPhone,
+  translateUnicodeDigits,
+} from "@/lib/validation/validators";
+
 export interface WhatsAppConnectPayload {
   phone_number_id: string;
   waba_id?: string | null;
@@ -78,15 +83,29 @@ export function validateWhatsAppConnectDraft(
   }
 
   const displayPhone = draft.displayPhoneNumber.trim();
+  let normalizedDisplayPhone: string | null = null;
   if (displayPhone) {
     if (displayPhone.length > 32) {
       return { error: "Display phone number must not exceed 32 characters." };
     }
-    const digitsOnly = displayPhone.replace(PHONE_STRIP_REGEX, "").replace(/^\+/, "");
-    if (!PHONE_DIGITS_REGEX.test(digitsOnly)) {
-      return {
-        error: "Display phone number must contain 7 to 15 digits (for example +92 300 1234567).",
-      };
+    const translated = translateUnicodeDigits(displayPhone);
+    const digitsOnly = translated.replace(PHONE_STRIP_REGEX, "").replace(/^\+/, "");
+    const isLocalPk =
+      !displayPhone.startsWith("+") &&
+      (digitsOnly.startsWith("0") || digitsOnly.startsWith("92") || digitsOnly.startsWith("0092"));
+    if (isLocalPk) {
+      const pkCheck = normalizePakistaniPhone(displayPhone, "Display phone number");
+      if (!pkCheck.isValid || !pkCheck.normalized) {
+        return { error: pkCheck.error };
+      }
+      normalizedDisplayPhone = pkCheck.normalized;
+    } else {
+      if (!PHONE_DIGITS_REGEX.test(digitsOnly)) {
+        return {
+          error: "Display phone number must contain 7 to 15 digits (for example +92 300 1234567).",
+        };
+      }
+      normalizedDisplayPhone = translated;
     }
   }
 
@@ -106,7 +125,7 @@ export function validateWhatsAppConnectDraft(
     payload: {
       phone_number_id: phoneNumberId,
       waba_id: wabaId || null,
-      display_phone_number: displayPhone || null,
+      display_phone_number: normalizedDisplayPhone,
       access_token: accessToken,
     },
   };

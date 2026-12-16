@@ -434,13 +434,13 @@ describe("Frontend Lead Inbox UI & Sidebar Integration (Phase 8.5 Step 6)", () =
       assert.strictEqual(parsedUrl.searchParams.has("offset"), false);
       assert.strictEqual(exportRes.filename, "leads.csv");
 
-      // Friendly 429 & 503 error messages
-      assert.ok(
-        formatLeadExportError(new ApiHttpError(429, "Too Many Requests", {})).includes("429")
-      );
-      assert.ok(
-        formatLeadExportError(new ApiHttpError(503, "Service Unavailable", {})).includes("503")
-      );
+      // Friendly rate-limit & service-unavailable messages without raw HTTP status codes
+      const msg429 = formatLeadExportError(new ApiHttpError(429, "Too Many Requests", {}));
+      assert.ok(msg429.includes("Too many exports requested"));
+      assert.ok(!msg429.includes("429"));
+      const msg503 = formatLeadExportError(new ApiHttpError(503, "Service Unavailable", {}));
+      assert.ok(msg503.includes("temporarily unavailable"));
+      assert.ok(!msg503.includes("503"));
 
       // Export error in store surfaces in LeadInboxView banner
       globalThis.fetch = async () =>

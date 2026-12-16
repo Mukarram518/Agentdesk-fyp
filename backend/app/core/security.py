@@ -1,11 +1,28 @@
 """Cryptographic and password security utilities for AgentDesk."""
 
 import hashlib
-import re
+import hmac
 import secrets
 from typing import Optional
+import uuid
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError, InvalidHash, Argon2Error
+
+from app.core.validators import validate_password_strength
+
+__all__ = [
+    "dummy_verify_password",
+    "generate_reset_token",
+    "generate_session_token",
+    "generate_verification_code",
+    "hash_password",
+    "hash_reset_token",
+    "hash_session_token",
+    "hash_verification_code",
+    "validate_password_strength",
+    "verify_password",
+    "verify_verification_code",
+]
 
 # Argon2id password hasher instance with recommended parameters
 _password_hasher = PasswordHasher(
@@ -44,29 +61,6 @@ def dummy_verify_password() -> None:
         pass
 
 
-def validate_password_strength(password: str) -> Optional[str]:
-    """Validates password against complexity and safety policies.
-
-    Requirements:
-    - Minimum length: 8 characters
-    - Maximum length: 128 characters (DoS protection against expensive hashes)
-    - Not whitespace-only
-    - At least one letter
-    - At least one number or special character
-    """
-    if not password or len(password.strip()) == 0:
-        return "Password cannot be empty or contain only whitespace."
-    if len(password) < 8:
-        return "Password must be at least 8 characters long."
-    if len(password) > 128:
-        return "Password must not exceed 128 characters."
-    if not re.search(r"[a-zA-Z]", password):
-        return "Password must contain at least one letter."
-    if not re.search(r"[0-9!@#$%^&*(),.?\":{}|<>_\-+=\[\]\\/`~]", password):
-        return "Password must contain at least one number or special character."
-    return None
-
-
 def generate_session_token() -> str:
     """Generates a cryptographically secure 256-bit random URL-safe session token."""
     return secrets.token_urlsafe(32)
@@ -74,4 +68,41 @@ def generate_session_token() -> str:
 
 def hash_session_token(token: str) -> str:
     """Computes SHA-256 digest of a session token for secure database persistence."""
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def generate_verification_code() -> str:
+    """Generates a cryptographically secure 6-digit numeric email verification code."""
+    return f"{secrets.randbelow(1_000_000):06d}"
+
+
+def hash_verification_code(code: str, user_id: uuid.UUID) -> str:
+    """Hashes a 6-digit verification code with a per-challenge random salt and user binding."""
+    salt = secrets.token_hex(16)
+    digest = hashlib.sha256(f"{salt}:{user_id}:{code}".encode("utf-8")).hexdigest()
+    return f"{salt}:{digest}"
+
+
+def verify_verification_code(
+    code: str,
+    stored_hash: Optional[str],
+    user_id: uuid.UUID,
+) -> bool:
+    """Constant-time verification of a 6-digit code against its stored salted hash."""
+    if not code or not stored_hash or ":" not in stored_hash:
+        return False
+    salt, expected_digest = stored_hash.split(":", 1)
+    if not salt or not expected_digest:
+        return False
+    candidate_digest = hashlib.sha256(f"{salt}:{user_id}:{code}".encode("utf-8")).hexdigest()
+    return hmac.compare_digest(candidate_digest, expected_digest)
+
+
+def generate_reset_token() -> str:
+    """Generates a cryptographically secure 256-bit single-use password reset token."""
+    return secrets.token_urlsafe(32)
+
+
+def hash_reset_token(token: str) -> str:
+    """Computes SHA-256 digest of a password reset token for secure lookup."""
     return hashlib.sha256(token.encode("utf-8")).hexdigest()

@@ -55,6 +55,7 @@ async def create_user_and_business(email_prefix: str, biz_name: str):
             email=f"{email_prefix}_{uuid.uuid4().hex[:8]}@example.com",
             password_hash=hash_password("StrongPass123!"),
             full_name=f"Owner of {biz_name}",
+            is_verified=True,
         )
         session.add(user)
         await session.flush()

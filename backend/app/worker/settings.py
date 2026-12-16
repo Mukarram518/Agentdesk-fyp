@@ -9,13 +9,16 @@ from app.core.database import async_session_factory, check_database_health, clos
 from app.core.logging import logger
 from app.providers.embeddings import get_embedding_provider
 from app.providers.email import EmailConfigurationError, get_email_provider
+from app.providers.sms import SMSConfigurationError, get_sms_provider
 from app.providers.storage import get_storage_provider
 from app.worker.tasks import (
+    deliver_notification_outbox_event,
     generate_daily_analytics_snapshots,
     notify_owner_new_lead,
     process_knowledge_file,
     process_whatsapp_inbound_event,
     recover_pending_lead_notifications,
+    recover_pending_notification_deliveries,
     recover_pending_whatsapp_inbound_events,
     recover_pending_whatsapp_outbound_messages,
     send_whatsapp_outbound_message,
@@ -65,6 +68,15 @@ async def startup(ctx: Dict[str, Any]) -> None:
             "Lead email notifications will fail safely until EMAIL_* settings are configured."
         )
 
+    # 5. Initialize SMS provider (non-fatal if disabled/unconfigured)
+    try:
+        ctx["sms_provider"] = get_sms_provider()
+    except SMSConfigurationError as exc:
+        logger.warning(
+            f"ARQ worker SMS provider not pre-initialized: {exc.message}. "
+            "Optional SMS notifications remain inactive until SMS_* settings are configured."
+        )
+
     logger.info("AgentDesk ARQ worker process initialized successfully with all dependencies.")
 
 
@@ -90,12 +102,19 @@ class WorkerSettings:
     functions = [
         process_knowledge_file,
         notify_owner_new_lead,
+        deliver_notification_outbox_event,
         process_whatsapp_inbound_event,
         send_whatsapp_outbound_message,
     ]
     cron_jobs = [
         cron(
             recover_pending_lead_notifications,
+            second={0, 30},
+            run_at_startup=True,
+            unique=True,
+        ),
+        cron(
+            recover_pending_notification_deliveries,
             second={0, 30},
             run_at_startup=True,
             unique=True,

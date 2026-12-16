@@ -45,6 +45,10 @@ def get_conversation_list_filters(
         alias="status",
         description="Filter by status ('active', 'completed', 'abandoned', 'failed').",
     ),
+    q: Optional[str] = Query(
+        default=None,
+        description="Search across conversation messages, summary, and linked customer/lead/appointment.",
+    ),
     date_from: Optional[datetime] = Query(
         default=None,
         description="Inclusive lower bound for conversation start timestamp (ISO-8601).",
@@ -76,6 +80,7 @@ def get_conversation_list_filters(
             channel=channel,
             language=language,
             status=status_param,
+            q=q,
             date_from=date_from,
             date_to=date_to,
             sort=sort,

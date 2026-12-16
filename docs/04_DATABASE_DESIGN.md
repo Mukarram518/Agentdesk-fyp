@@ -578,6 +578,10 @@ Fields:
 | whatsapp\_number                  | VARCHAR     |       No | WhatsApp number                                                                             |
 | contacts                          | JSONB       |       No | Business contact information                                                                |
 | notification\_email               | VARCHAR     |       No | Separately configurable email recipient for owner alerts (independent of login & Google Cal) |
+| notification\_email\_verified     | BOOLEAN     |      Yes | Whether a configured alternative `notification_email` has been verified (default `false`)   |
+| notification\_email\_verified\_at | TIMESTAMPTZ |       No | Timestamp when an alternative `notification_email` completed verification                   |
+| notification\_email\_verification\_token\_hash | VARCHAR(64) | No | SHA-256 hash of single-use verification token for pending alternative notification email   |
+| notification\_email\_verification\_expires\_at | TIMESTAMPTZ | No | UTC expiry timestamp for pending `notification_email` verification token                    |
 | google\_calendar\_id              | VARCHAR     |       No | Connected Google Calendar ID (Phase 10 optional integration)                                |
 | google\_calendar\_account\_email  | VARCHAR     |       No | Connected Google account email for Calendar OAuth (may differ from AgentDesk login email)   |
 | google\_refresh\_token            | TEXT        |       No | Encrypted Google Calendar OAuth refresh token (Phase 10; separate from Google Sign-In)      |
@@ -3804,6 +3808,21 @@ No feature is complete if it works functionally but can cross tenant boundaries.
 \---
 
 
+
+---
+
+## Phase 17 Stage 2 — Notification System & Outbox Schema (`0020_notifications_system`)
+
+- **`businesses` additions:**
+  - `notification_in_app_enabled` (`BOOLEAN`, default `true`)
+  - `notification_email_enabled` (`BOOLEAN`, default `true`)
+  - `notification_sms_enabled` (`BOOLEAN`, default `false`)
+  - `notification_sms_phone` (`VARCHAR(20)`, nullable, validated Pakistani mobile `+923XXXXXXXXX`)
+  - `notification_event_preferences` (`JSONB`, per-event enablement map for `hot_lead`, `booking_created`, `booking_cancelled`, `booking_rescheduled`, `integration_disconnected`, `knowledge_file_failed`)
+- **`notifications` table:** Tenant-scoped in-app notifications (`id`, `business_id` FK ON DELETE CASCADE, `event_type`, `severity`, `title`, `message`, `link_url`, `resource_type`, `resource_id`, `idempotency_key` unique per business, `is_read`, `read_at`, `created_at`).
+- **`notification_delivery_outbox` table:** Dedicated retryable delivery outbox for Email and optional SMS notifications (`id`, `business_id`, `notification_id`, `event_type`, `channel` in `email`/`sms`, `title`, `message`, `link_url`, `idempotency_key` unique per `(business_id, channel, idempotency_key)`, `status`, `attempts`, `next_retry_at`, `processing_started_at`, `completed_at`, `last_error`), coexisting alongside `lead_notification_outbox` without duplicating lead capture emails.
+
+---
 
 \*\*Document Status:\*\* Approved Database Baseline
 

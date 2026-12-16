@@ -11,13 +11,13 @@
   --color-sidebar-bg: #FFF3F1;
   --color-card-bg: #FFFFFF;
   --color-main-text: #302426;
-  --color-secondary-text: #75666A;
-  --color-muted-text: #9A898D;
+  --color-secondary-text: #65575B;
+  --color-muted-text: #6D5F63;
   --color-border-main: #EEDFE1;
   --color-border-soft: #F3E6E7;
-  --color-status-success: #4F8A68;
-  --color-status-warning: #B9823B;
-  --color-status-error: #C65353;
+  --color-status-success: #2F6F49;
+  --color-status-warning: #8F5A18;
+  --color-status-error: #B23A3A;
 }
 
 @theme {
@@ -29,13 +29,13 @@
   --color-sidebar-bg: #FFF3F1;
   --color-card-bg: #FFFFFF;
   --color-main-text: #302426;
-  --color-secondary-text: #75666A;
-  --color-muted-text: #9A898D;
+  --color-secondary-text: #65575B;
+  --color-muted-text: #6D5F63;
   --color-border-main: #EEDFE1;
   --color-border-soft: #F3E6E7;
-  --color-status-success: #4F8A68;
-  --color-status-warning: #B9823B;
-  --color-status-error: #C65353;
+  --color-status-success: #2F6F49;
+  --color-status-warning: #8F5A18;
+  --color-status-error: #B23A3A;
   --font-sans: var(--font-geist-sans), Arial, Helvetica, sans-serif;
   --font-mono: var(--font-geist-mono), monospace;
 }

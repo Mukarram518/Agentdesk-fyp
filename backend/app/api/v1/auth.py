@@ -3,30 +3,47 @@
 import base64
 import hashlib
 import secrets
-from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
+from typing import Optional, Tuple
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse, RedirectResponse
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import get_settings
 from app.core.database import get_db
 from app.core.rate_limit import (
+    enforce_forgot_password_rate_limit,
     enforce_login_rate_limit,
     enforce_oauth_rate_limit,
+    enforce_resend_verification_rate_limit,
+    enforce_reset_password_rate_limit,
+    enforce_verify_email_rate_limit,
     get_trusted_client_ip,
     rate_limit_register,
 )
 from app.api.dependencies.auth import (
-    get_current_user,
+    get_current_session_user,
+    get_optional_session_context,
     get_session_token,
 )
+from app.models.session import UserSession
 from app.models.user import User
 from app.schemas.auth import (
-    RegisterRequest,
-    LoginRequest,
-    UserResponse,
     AuthResponse,
-    LogoutResponse,
+    ForgotPasswordRequest,
+    ForgotPasswordResponse,
     GoogleAuthUrlResponse,
+    LoginRequest,
+    LogoutResponse,
+    RegisterRequest,
+    ResendVerificationRequest,
+    ResendVerificationResponse,
+    ResetPasswordRequest,
+    ResetPasswordResponse,
+    UserResponse,
+    ValidateResetTokenRequest,
+    ValidateResetTokenResponse,
+    VerifyEmailRequest,
+    VerifyEmailResponse,
 )
 from app.services.auth_service import auth_service
 
@@ -40,6 +57,30 @@ def _generate_pkce_pair() -> tuple[str, str]:
     digest = hashlib.sha256(verifier.encode("ascii")).digest()
     challenge = base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
     return verifier, challenge
+
+
+def _set_session_cookie(target_response: Response, raw_token: str) -> None:
+    current_settings = get_settings()
+    target_response.set_cookie(
+        key=current_settings.SESSION_COOKIE_NAME,
+        value=raw_token,
+        httponly=current_settings.SESSION_COOKIE_HTTPONLY,
+        secure=current_settings.SESSION_COOKIE_SECURE,
+        samesite=current_settings.SESSION_COOKIE_SAMESITE,
+        max_age=current_settings.SESSION_EXPIRE_SECONDS,
+        path="/",
+    )
+
+
+def _clear_session_cookie(target_response: Response) -> None:
+    current_settings = get_settings()
+    target_response.delete_cookie(
+        key=current_settings.SESSION_COOKIE_NAME,
+        path="/",
+        httponly=current_settings.SESSION_COOKIE_HTTPONLY,
+        secure=current_settings.SESSION_COOKIE_SECURE,
+        samesite=current_settings.SESSION_COOKIE_SAMESITE,
+    )
 
 
 def _clear_oauth_cookies(target_response: Response, *, secure: bool) -> None:
@@ -62,22 +103,37 @@ def _clear_oauth_cookies(target_response: Response, *, secure: bool) -> None:
 )
 async def register(
     payload: RegisterRequest,
+    request: Request,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> AuthResponse:
-    """Registers a new user account with secure Argon2id password hashing.
-
-    Validates:
-    - RFC compliant email format
-    - Password complexity policy (8-128 chars, letters, digits/symbols)
-    - Duplicate email rejection with HTTP 409
-    """
-    user = await auth_service.register(
+    """Registers an unverified user, emails a 6-digit code, and starts a verification-only session."""
+    current_settings = get_settings()
+    ip_address = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
+    user_agent = request.headers.get("user-agent")
+    user, raw_token, email_sent, cooldown_seconds = await auth_service.register(
         db=db,
         email=payload.email,
         password=payload.password,
         full_name=payload.full_name,
+        ip_address=ip_address,
+        user_agent=user_agent,
     )
-    return AuthResponse(user=UserResponse.from_orm_user(user))
+    _set_session_cookie(response, raw_token)
+    msg = (
+        "We sent a 6-digit verification code to your email address."
+        if email_sent
+        else "Account created, but we could not send the verification email yet. Please click Resend Code."
+    )
+    return AuthResponse(
+        user=UserResponse.from_orm_user(user),
+        requires_verification=True,
+        verification_email_sent=email_sent,
+        cooldown_seconds=cooldown_seconds,
+        message=msg,
+    )
 
 
 @router.post(
@@ -99,7 +155,7 @@ async def login(
     )
     user_agent = request.headers.get("user-agent")
 
-    user, raw_token = await auth_service.login(
+    user, raw_token, requires_verification, cooldown_seconds = await auth_service.login(
         db=db,
         email=payload.email,
         password=payload.password,
@@ -107,18 +163,158 @@ async def login(
         user_agent=user_agent,
     )
 
-    # Set secure HttpOnly session cookie
-    response.set_cookie(
-        key=current_settings.SESSION_COOKIE_NAME,
-        value=raw_token,
-        httponly=current_settings.SESSION_COOKIE_HTTPONLY,
-        secure=current_settings.SESSION_COOKIE_SECURE,
-        samesite=current_settings.SESSION_COOKIE_SAMESITE,
-        max_age=current_settings.SESSION_EXPIRE_SECONDS,
-        path="/",
+    _set_session_cookie(response, raw_token)
+
+    return AuthResponse(
+        user=UserResponse.from_orm_user(user),
+        requires_verification=requires_verification,
+        verification_email_sent=(not requires_verification or user.email_verification_sent_at is not None),
+        cooldown_seconds=cooldown_seconds if requires_verification else None,
+        message=(
+            "Please verify your email address to continue."
+            if requires_verification
+            else None
+        ),
     )
 
-    return AuthResponse(user=UserResponse.from_orm_user(user))
+
+@router.post(
+    "/verify-email",
+    response_model=VerifyEmailResponse,
+    summary="Verify signup email with 6-digit code",
+)
+async def verify_email(
+    payload: VerifyEmailRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+    session_ctx: Optional[Tuple[User, UserSession]] = Depends(get_optional_session_context),
+) -> VerifyEmailResponse:
+    """Validates the 6-digit code and upgrades active verification sessions to full sessions."""
+    session_user = session_ctx[0] if session_ctx else None
+    current_session = session_ctx[1] if session_ctx else None
+    ident = session_user.email if session_user else payload.email
+    await enforce_verify_email_rate_limit(request, identifier=ident)
+
+    current_settings = get_settings()
+    ip_address = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
+    user_agent = request.headers.get("user-agent")
+
+    user, new_raw_token, requires_login = await auth_service.verify_email_code(
+        db=db,
+        code=payload.code,
+        session_user=session_user,
+        current_session=current_session,
+        email=payload.email,
+        ip_address=ip_address,
+        user_agent=user_agent,
+    )
+    if new_raw_token:
+        _set_session_cookie(response, new_raw_token)
+
+    return VerifyEmailResponse(
+        verified=True,
+        message=(
+            "Your email has been verified. Redirecting to your workspace."
+            if not requires_login
+            else "Your email has been verified. Please sign in to continue."
+        ),
+        user=UserResponse.from_orm_user(user),
+        requires_login=requires_login,
+    )
+
+
+@router.post(
+    "/resend-verification",
+    response_model=ResendVerificationResponse,
+    summary="Resend 6-digit signup verification code",
+)
+async def resend_verification(
+    request: Request,
+    payload: Optional[ResendVerificationRequest] = None,
+    db: AsyncSession = Depends(get_db),
+    session_ctx: Optional[Tuple[User, UserSession]] = Depends(get_optional_session_context),
+) -> ResendVerificationResponse:
+    """Issues a fresh 6-digit verification code with cooldown and rate limiting."""
+    session_user = session_ctx[0] if session_ctx else None
+    body_email = payload.email if payload else None
+    ident = session_user.email if session_user else body_email
+    await enforce_resend_verification_rate_limit(request, identifier=ident)
+
+    message, cooldown_seconds = await auth_service.resend_verification_code(
+        db=db,
+        session_user=session_user,
+        email=body_email,
+    )
+    return ResendVerificationResponse(message=message, cooldown_seconds=cooldown_seconds)
+
+
+@router.post(
+    "/forgot-password",
+    response_model=ForgotPasswordResponse,
+    summary="Request password reset email",
+)
+async def forgot_password(
+    payload: ForgotPasswordRequest,
+    request: Request,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+) -> ForgotPasswordResponse:
+    """Handles password-reset requests identically across existing, Google-only, and unknown emails."""
+    await enforce_forgot_password_rate_limit(request, email=payload.email)
+    current_settings = get_settings()
+    ip_address = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
+    message = await auth_service.forgot_password(
+        db=db,
+        email=payload.email,
+        ip_address=ip_address,
+        background_tasks=background_tasks,
+    )
+    return ForgotPasswordResponse(message=message)
+
+
+@router.post(
+    "/reset-password/validate",
+    response_model=ValidateResetTokenResponse,
+    summary="Validate password reset token usability",
+)
+async def validate_reset_token(
+    payload: ValidateResetTokenRequest,
+    request: Request,
+    db: AsyncSession = Depends(get_db),
+) -> ValidateResetTokenResponse:
+    """Checks whether a single-use password reset token is valid without consuming it."""
+    await enforce_reset_password_rate_limit(request)
+    is_valid, message = await auth_service.validate_reset_token(
+        db=db, raw_token=payload.token
+    )
+    return ValidateResetTokenResponse(valid=is_valid, message=message)
+
+
+@router.post(
+    "/reset-password",
+    response_model=ResetPasswordResponse,
+    summary="Reset password with single-use token",
+)
+async def reset_password(
+    payload: ResetPasswordRequest,
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+) -> ResetPasswordResponse:
+    """Updates user password using a valid reset token and revokes all active user sessions."""
+    await enforce_reset_password_rate_limit(request)
+    message = await auth_service.reset_password(
+        db=db,
+        raw_token=payload.token,
+        new_password=payload.new_password,
+    )
+    _clear_session_cookie(response)
+    return ResetPasswordResponse(message=message)
 
 
 @router.post(
@@ -136,15 +332,7 @@ async def logout(
     if raw_token:
         await auth_service.logout(db, raw_token)
 
-    # Invalidate session cookie
-    response.delete_cookie(
-        key=settings.SESSION_COOKIE_NAME,
-        path="/",
-        httponly=settings.SESSION_COOKIE_HTTPONLY,
-        secure=settings.SESSION_COOKIE_SECURE,
-        samesite=settings.SESSION_COOKIE_SAMESITE,
-    )
-
+    _clear_session_cookie(response)
     return LogoutResponse(success=True)
 
 
@@ -154,9 +342,9 @@ async def logout(
     summary="Retrieve authenticated current user profile",
 )
 async def get_me(
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(get_current_session_user),
 ) -> UserResponse:
-    """Returns profile information for the authenticated user session."""
+    """Returns profile information for the authenticated user session (including verified status)."""
     return UserResponse.from_orm_user(current_user)
 
 

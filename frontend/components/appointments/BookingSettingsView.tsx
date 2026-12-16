@@ -275,7 +275,7 @@ function BookingSettingsForm({
                 htmlFor="booking-timezone-input"
                 className="block text-[11px] font-semibold uppercase tracking-wider text-secondary-text mb-1"
               >
-                Business Timezone (IANA) *
+                Business Timezone (IANA) <span className="text-cherry">*</span>
               </label>
               <input
                 id="booking-timezone-input"

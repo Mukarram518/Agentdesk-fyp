@@ -49,6 +49,9 @@ async def test_alembic_0015_google_calendar_migration_upgrade_downgrade_preserve
         "0016_whatsapp_foundation",
         "0017_whatsapp_delivery_states",
         "0018_analytics_snapshots",
+        "0019_notification_email",
+        "0020_notifications_system",
+        "0021_auth_verify_and_reset",
     )
     rev = script.get_revision("0015_google_calendar_fields")
     assert rev is not None

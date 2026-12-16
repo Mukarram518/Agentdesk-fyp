@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { Badge } from "@/components/ui/Badge";
 import { Button } from "@/components/ui/Button";
 import {
@@ -27,6 +27,10 @@ import {
   getAppointmentStatusMeta,
   getDateKeyInTimezone,
 } from "./appointment-formatters";
+import {
+  MAX_APPOINTMENT_DURATION_MINUTES,
+  validateAppointmentDuration,
+} from "@/lib/validation/validators";
 import { AppointmentCancelDialog } from "./AppointmentCancelDialog";
 
 export interface AppointmentDetailDrawerProps {
@@ -84,6 +88,16 @@ function AppointmentDetailDrawerContent({
   const allowCancel = canCancelAppointment(appointment.status);
   const isTerminal = isTerminalAppointmentStatus(appointment.status);
 
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !isCancelConfirmOpen && !isMutating) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isCancelConfirmOpen, isMutating, onClose]);
+
   const handleOpenReschedule = () => {
     setLocalError(null);
     const nextOpen = !isRescheduleOpen;
@@ -104,7 +118,11 @@ function AppointmentDetailDrawerContent({
 
   const handleDurationChange = (nextVal: string) => {
     const parsed = Number(nextVal);
-    if (Number.isInteger(parsed) && parsed > 0) {
+    if (
+      Number.isInteger(parsed) &&
+      parsed > 0 &&
+      parsed <= MAX_APPOINTMENT_DURATION_MINUTES
+    ) {
       setDurationMinutes(parsed);
       setSelectedSlotIso("");
       if (rescheduleDate && isRescheduleOpen) {
@@ -116,6 +134,12 @@ function AppointmentDetailDrawerContent({
   const handleSubmitReschedule = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
+
+    const durationErr = validateAppointmentDuration(durationMinutes);
+    if (durationErr) {
+      setLocalError(durationErr);
+      return;
+    }
 
     let nextScheduledAt = selectedSlotIso;
     if (!nextScheduledAt && rescheduleDate && customTime) {
@@ -185,7 +209,7 @@ function AppointmentDetailDrawerContent({
                 Appointment Details
               </h2>
               <p className="text-[11px] text-secondary-text">
-                ID: {appointment.id.slice(0, 8)}… · {businessTimezone}
+                Timezone: {businessTimezone}
               </p>
             </div>
           </div>
@@ -260,7 +284,7 @@ function AppointmentDetailDrawerContent({
               <span className="text-secondary-text">Source</span>
               <span className="text-main-text">
                 {appointment.conversation_id
-                  ? `Web Chat (${appointment.conversation_id.slice(0, 8)}…)`
+                  ? "Web Chat Assistant"
                   : "Owner Manual Booking"}
               </span>
             </div>
@@ -272,8 +296,7 @@ function AppointmentDetailDrawerContent({
               data-testid="appointment-terminal-banner"
               className="p-3.5 rounded-xl border border-border-main bg-warm-ivory text-xs text-secondary-text"
             >
-              This appointment is in a terminal <strong>{appointment.status}</strong>{" "}
-              state. Further edits, reschedules, and transitions are disabled.
+              This appointment is <strong>{appointment.status}</strong> and finalized. Further edits or reschedules are disabled.
             </div>
           )}
 
@@ -387,6 +410,7 @@ function AppointmentDetailDrawerContent({
                     id="resched-duration"
                     type="number"
                     min={1}
+                    max={MAX_APPOINTMENT_DURATION_MINUTES}
                     value={durationMinutes}
                     onChange={(e) => handleDurationChange(e.target.value)}
                     className="w-full px-3 py-2 text-xs rounded-lg border border-border-main bg-white text-main-text"

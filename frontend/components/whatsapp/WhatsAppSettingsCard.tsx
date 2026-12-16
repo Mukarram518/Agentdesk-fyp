@@ -228,7 +228,7 @@ export function WhatsAppSettingsCard({
             <button
               type="button"
               onClick={clearFeedback}
-              className="p-0.5 rounded hover:bg-status-success/10 focus:outline-none"
+              className="p-0.5 rounded hover:bg-status-success/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40"
               aria-label="Dismiss success notice"
             >
               <CloseIcon className="w-3.5 h-3.5" />
@@ -252,7 +252,7 @@ export function WhatsAppSettingsCard({
                 setLocalError(null);
                 clearFeedback();
               }}
-              className="p-0.5 rounded hover:bg-status-error/10 focus:outline-none"
+              className="p-0.5 rounded hover:bg-status-error/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40"
               aria-label="Dismiss error notice"
             >
               <CloseIcon className="w-3.5 h-3.5" />
@@ -367,7 +367,8 @@ export function WhatsAppSettingsCard({
                   htmlFor="whatsapp-waba-id"
                   className="block text-xs font-medium text-main-text"
                 >
-                  WhatsApp Business Account ID (WABA ID)
+                  WhatsApp Business Account ID (WABA ID){" "}
+                  <span className="text-muted-text font-normal">(optional)</span>
                 </label>
                 <input
                   id="whatsapp-waba-id"
@@ -375,10 +376,16 @@ export function WhatsAppSettingsCard({
                   type="text"
                   disabled={state.isConnecting}
                   value={wabaId}
-                  onChange={(e) => setWabaId(e.target.value)}
+                  onChange={(e) => {
+                    setWabaId(e.target.value);
+                    if (localError) setLocalError(null);
+                  }}
                   placeholder="e.g. 987654321098765"
                   className="w-full px-3 py-2 text-xs rounded-lg border border-border-main bg-white text-main-text focus:outline-none focus:ring-2 focus:ring-cherry/30 focus:border-cherry"
                 />
+                <p className="text-[11px] text-secondary-text">
+                  Shown directly beneath your Phone Number ID in Meta API Setup.
+                </p>
               </div>
 
               <div className="space-y-1.5">
@@ -392,6 +399,7 @@ export function WhatsAppSettingsCard({
                   id="whatsapp-display-phone"
                   name="display_phone_number"
                   type="tel"
+                  maxLength={32}
                   disabled={state.isConnecting}
                   value={displayPhoneNumber}
                   onChange={(e) => setDisplayPhoneNumber(e.target.value)}
@@ -424,7 +432,7 @@ export function WhatsAppSettingsCard({
                   className="w-full px-3 py-2 text-xs rounded-lg border border-border-main bg-white text-main-text focus:outline-none focus:ring-2 focus:ring-cherry/30 focus:border-cherry"
                 />
                 <p className="text-[11px] text-secondary-text">
-                  Encrypted at rest on the server. Never saved in browser storage.
+                  Use a permanent System User token from Meta Business Settings (not a 24-hour test token). Stored encrypted and never saved in your browser.
                 </p>
               </div>
             </div>

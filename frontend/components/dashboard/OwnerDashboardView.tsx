@@ -139,7 +139,7 @@ export function OwnerDashboardView({
                 </Button>
               )}
               <Badge variant="cherry" className="text-xs py-1.5 px-3 font-medium">
-                {summary?.knowledge.is_ready ? "AI Ready" : "Workspace Active"}
+                {summary?.knowledge.is_ready ? "AI Ready" : "Setup In Progress"}
               </Badge>
             </div>
           </div>
@@ -226,72 +226,77 @@ export function OwnerDashboardView({
             </div>
           )}
 
-          {/* Metric Overview Cards */}
-          <DashboardMetricsGrid
-            overview={summary?.overview}
-            activeTab={activeTab}
-            isLoading={isLoading}
-            onSelectTab={setActiveTab}
-          />
-
-          {/* Tab Filter Pills */}
-          <div className="flex items-center gap-2 pt-2 border-b border-border-main pb-3 flex-wrap">
-            <span className="text-xs text-secondary-text mr-2 font-medium">
-              Filter view:
-            </span>
-            {(["all", "conversations", "leads", "appointments"] as const).map(
-              (tab) => (
-                <button
-                  key={tab}
-                  type="button"
-                  onClick={() => setActiveTab(tab)}
-                  className={`text-xs px-3 py-1.5 rounded-md font-medium capitalize transition ${
-                    activeTab === tab
-                      ? "bg-cherry text-white shadow-xs"
-                      : "bg-white text-secondary-text border border-border-main hover:text-main-text hover:bg-cherry-soft"
-                  }`}
-                >
-                  {tab === "all" ? "All Sections" : tab}
-                </button>
-              )
-            )}
-          </div>
-
-          {/* Main Content Grid: Recent Conversations, Recent Leads, Upcoming Appointments */}
-          <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {(activeTab === "all" || activeTab === "conversations") && (
-              <RecentConversationsCard
-                conversations={summary?.recent_conversations ?? []}
-                totalCount={summary?.overview.total_conversations ?? 0}
+          {/* Metric Overview Cards & Recent Activity (hidden when initial fetch fails with no data) */}
+          {(!error || summary) && (
+            <>
+              <DashboardMetricsGrid
+                overview={summary?.overview}
+                activeTab={activeTab}
                 isLoading={isLoading}
-                canPreviewChat={canLoadSummary}
-                onPreviewChat={onOpenPreviewChat}
+                onSelectTab={setActiveTab}
               />
-            )}
 
-            {(activeTab === "all" || activeTab === "leads") && (
-              <RecentLeadsCard
-                leads={summary?.recent_leads ?? []}
-                totalCount={summary?.overview.total_leads ?? 0}
+              {/* Tab Filter Pills */}
+              <div className="flex items-center gap-2 pt-2 border-b border-border-main pb-3 flex-wrap">
+                <span className="text-xs text-secondary-text mr-2 font-medium">
+                  Filter view:
+                </span>
+                {(["all", "conversations", "leads", "appointments"] as const).map(
+                  (tab) => (
+                    <button
+                      key={tab}
+                      type="button"
+                      aria-pressed={activeTab === tab}
+                      onClick={() => setActiveTab(tab)}
+                      className={`text-xs px-3 py-1.5 rounded-md font-medium capitalize transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40 ${
+                        activeTab === tab
+                          ? "bg-cherry text-white shadow-xs"
+                          : "bg-white text-secondary-text border border-border-main hover:text-main-text hover:bg-cherry-soft"
+                      }`}
+                    >
+                      {tab === "all" ? "All Sections" : tab}
+                    </button>
+                  )
+                )}
+              </div>
+
+              {/* Main Content Grid: Recent Conversations, Recent Leads, Upcoming Appointments */}
+              <section className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+                {(activeTab === "all" || activeTab === "conversations") && (
+                  <RecentConversationsCard
+                    conversations={summary?.recent_conversations ?? []}
+                    totalCount={summary?.overview.total_conversations ?? 0}
+                    isLoading={isLoading}
+                    canPreviewChat={canLoadSummary}
+                    onPreviewChat={onOpenPreviewChat}
+                  />
+                )}
+
+                {(activeTab === "all" || activeTab === "leads") && (
+                  <RecentLeadsCard
+                    leads={summary?.recent_leads ?? []}
+                    totalCount={summary?.overview.total_leads ?? 0}
+                    isLoading={isLoading}
+                  />
+                )}
+
+                {(activeTab === "all" || activeTab === "appointments") && (
+                  <UpcomingAppointmentsCard
+                    appointments={summary?.upcoming_appointments ?? []}
+                    upcomingCount={summary?.overview.upcoming_appointments ?? 0}
+                    timezone={summary?.business_timezone}
+                    isLoading={isLoading}
+                  />
+                )}
+              </section>
+
+              {/* Business Channels Readiness Overview */}
+              <ChannelStatusSection
+                channels={summary?.channels}
                 isLoading={isLoading}
               />
-            )}
-
-            {(activeTab === "all" || activeTab === "appointments") && (
-              <UpcomingAppointmentsCard
-                appointments={summary?.upcoming_appointments ?? []}
-                upcomingCount={summary?.overview.upcoming_appointments ?? 0}
-                timezone={summary?.business_timezone}
-                isLoading={isLoading}
-              />
-            )}
-          </section>
-
-          {/* Business Channels Readiness Overview */}
-          <ChannelStatusSection
-            channels={summary?.channels}
-            isLoading={isLoading}
-          />
+            </>
+          )}
         </>
       )}
     </div>

@@ -5,6 +5,7 @@ from typing import Any, List, Optional
 import uuid
 from pydantic import BaseModel, Field, field_validator
 
+from app.core.validators import validate_and_normalize_tags
 from app.models.knowledge import KnowledgeLanguage, KnowledgeBaseEntry
 from app.models.knowledge_file import KnowledgeFile
 
@@ -69,12 +70,8 @@ class FAQCreate(BaseModel):
     @field_validator("tags")
     @classmethod
     def validate_tags(cls, v: Optional[List[str]]) -> List[str]:
-        """Normalizes tags as list of stripped strings."""
-        if v is None:
-            return []
-        if not isinstance(v, list):
-            raise ValueError("Tags must be a list of strings.")
-        return [str(t).strip() for t in v if str(t).strip()]
+        """Normalizes, deduplicates, and bounds categorization tags."""
+        return validate_and_normalize_tags(v)
 
 
 class FAQUpdate(BaseModel):
@@ -135,12 +132,10 @@ class FAQUpdate(BaseModel):
     @field_validator("tags")
     @classmethod
     def validate_tags(cls, v: Optional[List[str]]) -> Optional[List[str]]:
-        """Normalizes tags if provided."""
-        if v is not None:
-            if not isinstance(v, list):
-                raise ValueError("Tags must be a list of strings.")
-            return [str(t).strip() for t in v if str(t).strip()]
-        return None
+        """Normalizes, deduplicates, and bounds tags if provided."""
+        if v is None:
+            return None
+        return validate_and_normalize_tags(v)
 
 
 class FAQResponse(BaseModel):

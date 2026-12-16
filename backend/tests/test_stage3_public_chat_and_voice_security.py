@@ -37,6 +37,7 @@ from app.providers.llm.schemas import LLMResponse
 from app.repositories import agent_config_repository, business_repository, conversation_repository
 from app.schemas.voice import VoiceClientControlMessage
 from app.services.voice_session_store import voice_session_store
+from tests.conftest import verify_test_user_email
 
 settings = get_settings()
 
@@ -53,6 +54,7 @@ async def _register_and_login(async_client: AsyncClient, *, name: str = "Stage3 
     )
     assert reg.status_code == 201, reg.text
     user = reg.json()["user"]
+    await verify_test_user_email(email)
     login = await async_client.post(
         "/api/v1/auth/login",
         json={"email": email, "password": password},

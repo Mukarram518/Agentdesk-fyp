@@ -4,7 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { Card, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
-import { Button } from "@/components/ui/Button";
+import { Button, getButtonClasses } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { ConversationsIcon } from "@/components/ui/icons";
 import {
@@ -115,10 +115,11 @@ export function RecentConversationsCard({
             ) : (
               <span />
             )}
-            <Link href="/conversations">
-              <Button type="button" variant="primary" size="sm">
-                View All
-              </Button>
+            <Link
+              href="/conversations"
+              className={getButtonClasses({ variant: "primary", size: "sm" })}
+            >
+              View All
             </Link>
           </div>
         </div>

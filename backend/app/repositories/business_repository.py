@@ -1,6 +1,7 @@
 """Business database repository."""
 
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 import uuid
 from typing import Any, Dict, List, Optional, Union
 from pydantic import SecretStr
@@ -384,6 +385,103 @@ class BusinessRepository:
         business.google_calendar_id = None
         business.google_calendar_account_email = None
         business.google_refresh_token = None
+
+        await db.flush()
+        await db.refresh(business)
+        return business
+
+    async def update_notification_email(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        notification_email: Optional[str],
+        verified: bool,
+        verified_at: Optional[datetime],
+        clear_verification_token: bool = True,
+        only_active: bool = True,
+    ) -> Optional[Business]:
+        """Updates notification_email and its verification status without touching login/calendar emails."""
+        business = await self.get_by_id(db, business_id=business_id, only_active=only_active)
+        if business is None:
+            return None
+
+        business.notification_email = notification_email
+        business.notification_email_verified = bool(verified)
+        business.notification_email_verified_at = verified_at
+        if clear_verification_token:
+            business.notification_email_verification_token_hash = None
+            business.notification_email_verification_expires_at = None
+
+        await db.flush()
+        await db.refresh(business)
+        return business
+
+    async def set_notification_email_verification_token(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        token_hash: str,
+        expires_at: datetime,
+        only_active: bool = True,
+    ) -> Optional[Business]:
+        """Stores hashed single-use verification token metadata for pending alternative email."""
+        business = await self.get_by_id(db, business_id=business_id, only_active=only_active)
+        if business is None:
+            return None
+
+        business.notification_email_verification_token_hash = token_hash
+        business.notification_email_verification_expires_at = expires_at
+        await db.flush()
+        await db.refresh(business)
+        return business
+
+    async def mark_notification_email_verified(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        verified_at: Optional[datetime] = None,
+        only_active: bool = True,
+    ) -> Optional[Business]:
+        """Marks the business's configured notification_email verified and clears the token hash."""
+        business = await self.get_by_id(db, business_id=business_id, only_active=only_active)
+        if business is None:
+            return None
+
+        business.notification_email_verified = True
+        business.notification_email_verified_at = verified_at or datetime.now(timezone.utc)
+        business.notification_email_verification_token_hash = None
+        business.notification_email_verification_expires_at = None
+        await db.flush()
+        await db.refresh(business)
+        return business
+
+    async def update_business_profile(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        name: Any = _UNSET,
+        timezone_name: Any = _UNSET,
+        default_appointment_duration_minutes: Any = _UNSET,
+        only_active: bool = True,
+    ) -> Optional[Business]:
+        """Updates top-level mutable business profile fields within the active transaction."""
+        business = await self.get_by_id(db, business_id=business_id, only_active=only_active)
+        if business is None:
+            return None
+
+        if name is not _UNSET and name is not None:
+            business.name = str(name).strip()
+        if timezone_name is not _UNSET and timezone_name is not None:
+            business.timezone = str(timezone_name).strip()
+        if (
+            default_appointment_duration_minutes is not _UNSET
+            and default_appointment_duration_minutes is not None
+        ):
+            business.default_appointment_duration_minutes = int(default_appointment_duration_minutes)
 
         await db.flush()
         await db.refresh(business)

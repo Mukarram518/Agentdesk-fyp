@@ -41,12 +41,31 @@ export interface ConversationFilters {
   channel?: ConversationChannel | null;
   language?: ConversationLanguage | null;
   status?: ConversationStatus | null;
+  q?: string | null;
   date_from?: string | null;
   date_to?: string | null;
   sort?: ConversationSortField;
   order?: ConversationSortOrder;
   limit?: number;
   offset?: number;
+}
+
+export interface ConversationLinkedLead {
+  id: string;
+  name: string | null;
+  contact: string | null;
+  need: string | null;
+  score: string;
+  status: string;
+}
+
+export interface ConversationLinkedAppointment {
+  id: string;
+  customer_name: string;
+  service: string | null;
+  scheduled_at: string;
+  duration_minutes: number;
+  status: string;
 }
 
 export interface ConversationMessage {
@@ -72,6 +91,10 @@ export interface ConversationSummary {
   outcome: string | null;
   summary: string | null;
   external_contact_id: string | null;
+  customer_name?: string | null;
+  customer_contact?: string | null;
+  linked_lead?: ConversationLinkedLead | null;
+  linked_appointments?: ConversationLinkedAppointment[];
   message_count: number;
   last_message_preview: string | null;
   last_message_at: string | null;
@@ -97,6 +120,10 @@ export interface ConversationDetail {
   outcome: string | null;
   summary: string | null;
   external_contact_id: string | null;
+  customer_name?: string | null;
+  customer_contact?: string | null;
+  linked_lead?: ConversationLinkedLead | null;
+  linked_appointments?: ConversationLinkedAppointment[];
   message_count: number;
   messages: ConversationMessage[];
   created_at: string;

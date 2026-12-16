@@ -250,8 +250,17 @@ class Appointment(Base):
 
     @validates("duration_minutes")
     def _validate_duration_minutes(self, key: str, value: int) -> int:
-        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-            raise ValueError("duration_minutes must be a positive integer.")
+        from app.core.validators import MAX_APPOINTMENT_DURATION_MINUTES
+
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, int)
+            or value <= 0
+            or value > MAX_APPOINTMENT_DURATION_MINUTES
+        ):
+            raise ValueError(
+                f"duration_minutes must be an integer between 1 and {MAX_APPOINTMENT_DURATION_MINUTES}."
+            )
         return value
 
     @validates("status")

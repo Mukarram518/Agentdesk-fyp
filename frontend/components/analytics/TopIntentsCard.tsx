@@ -22,7 +22,7 @@ export function TopIntentsCard({
         <div>
           <CardTitle>Top Customer Intents</CardTitle>
           <p className="text-xs text-secondary-text mt-0.5">
-            Deterministic classification of stored customer turns
+            Most common topics from customer conversations
           </p>
         </div>
         <Badge variant="outline">{totalClassifiedTurns} turns</Badge>

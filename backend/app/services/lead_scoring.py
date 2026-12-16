@@ -13,13 +13,17 @@ Responsibilities:
 """
 
 from enum import Enum
-import re
-from typing import Any, Dict, List, Literal, Mapping, Optional, Sequence, Union
+from typing import Any, List, Literal, Mapping, Optional, Union
 import unicodedata
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.core.exceptions import AgentDeskException
+from app.core.validators import (
+    sanitize_preserving_unicode,
+    validate_and_normalize_email,
+    validate_and_normalize_phone,
+)
 from app.models.lead import LeadScore
 from app.orchestrator.language import detect_language
 from app.orchestrator.schemas import LanguageCode
@@ -45,23 +49,6 @@ MAX_LEAD_POINTS = (
 HOT_SCORE_THRESHOLD = 7
 WARM_MIN_THRESHOLD = 4
 WARM_MAX_THRESHOLD = 6
-
-# Email validation (RFC-practical strict format checking)
-_EMAIL_LOCAL_REGEX = re.compile(r"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+$")
-_EMAIL_DOMAIN_LABEL_REGEX = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")
-_EMAIL_TLD_REGEX = re.compile(r"^[A-Za-z]{2,24}$")
-
-# Phone formatting characters allowed (ASCII digits, Urdu/Arabic-Indic digits, spaces, punctuation)
-_PHONE_ALLOWED_CHARS_REGEX = re.compile(
-    r"^[+\d\u0660-\u0669\u06F0-\u06F9\s().-]+$"
-)
-
-# Translation table for Urdu / Extended Arabic-Indic and Eastern Arabic-Indic numerals
-_UNICODE_DIGIT_TRANSLATION = str.maketrans(
-    "٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹",
-    "01234567890123456789",
-)
-
 
 class LeadScoringError(ValueError, AgentDeskException):
     """Raised when deterministic lead qualification input fails backend validation."""
@@ -91,24 +78,7 @@ def _sanitize_preserving_unicode(
     max_length: int,
 ) -> Optional[str]:
     """Strips outer whitespace and rejects control characters while preserving Urdu/Unicode text."""
-    if value is None:
-        return None
-    if not isinstance(value, str):
-        raise ValueError(f"{field_name} must be a string.")
-    if "\x00" in value:
-        raise ValueError(f"{field_name} contains an invalid null character.")
-    for ch in value:
-        code = ord(ch)
-        if code < 32 and ch not in ("\t", "\n", "\r"):
-            raise ValueError(f"{field_name} contains unsupported control characters.")
-        if code == 127:
-            raise ValueError(f"{field_name} contains unsupported control characters.")
-    cleaned = value.strip()
-    if not cleaned:
-        return None
-    if len(cleaned) > max_length:
-        raise ValueError(f"{field_name} must not exceed {max_length} characters.")
-    return cleaned
+    return sanitize_preserving_unicode(value, field_name=field_name, max_length=max_length)
 
 
 def _has_meaningful_text(text_value: Optional[str], *, min_word_chars: int = 2) -> bool:
@@ -138,130 +108,30 @@ class ContactValidationResult(BaseModel):
 
 
 def _validate_email_address(cleaned: str) -> ContactValidationResult:
-    """Validates an email address strictly without external dependencies."""
-    if len(cleaned) > 254 or any(ch.isspace() for ch in cleaned):
-        return ContactValidationResult(
-            is_valid=False,
-            original_contact=cleaned,
-            reason="Email address contains whitespace or exceeds 254 characters.",
-        )
-    if cleaned.count("@") != 1:
-        return ContactValidationResult(
-            is_valid=False,
-            original_contact=cleaned,
-            reason="Email address must contain exactly one '@' symbol.",
-        )
-
-    local_part, domain_part = cleaned.split("@", 1)
-    if not (1 <= len(local_part) <= 64) or not (3 <= len(domain_part) <= 253):
-        return ContactValidationResult(
-            is_valid=False,
-            original_contact=cleaned,
-            reason="Email local or domain part length is invalid.",
-        )
-    if (
-        local_part.startswith(".")
-        or local_part.endswith(".")
-        or ".." in local_part
-        or not _EMAIL_LOCAL_REGEX.fullmatch(local_part)
-    ):
-        return ContactValidationResult(
-            is_valid=False,
-            original_contact=cleaned,
-            reason="Email local part format is invalid.",
-        )
-    if "." not in domain_part or ".." in domain_part:
-        return ContactValidationResult(
-            is_valid=False,
-            original_contact=cleaned,
-            reason="Email domain must include a valid dot-separated suffix.",
-        )
-
-    labels = domain_part.split(".")
-    if any(not _EMAIL_DOMAIN_LABEL_REGEX.fullmatch(label) for label in labels):
-        return ContactValidationResult(
-            is_valid=False,
-            original_contact=cleaned,
-            reason="Email domain contains an invalid label.",
-        )
-    if not _EMAIL_TLD_REGEX.fullmatch(labels[-1]):
-        return ContactValidationResult(
-            is_valid=False,
-            original_contact=cleaned,
-            reason="Email top-level domain is invalid.",
-        )
-
+    """Validates an email address strictly via centralized email validator."""
+    result = validate_and_normalize_email(cleaned, field_name="Email address")
     return ContactValidationResult(
-        is_valid=True,
-        contact_type="email",
+        is_valid=result.is_valid,
+        contact_type="email" if result.is_valid else None,
         original_contact=cleaned,
-        normalized_contact=cleaned.lower(),
-        reason="Valid email address.",
+        normalized_contact=result.normalized_email,
+        reason=result.reason,
     )
 
 
 def _validate_phone_number(cleaned: str) -> ContactValidationResult:
-    """Validates international and Pakistani phone numbers, including Urdu/Arabic-Indic numerals."""
-    if not _PHONE_ALLOWED_CHARS_REGEX.fullmatch(cleaned):
-        return ContactValidationResult(
-            is_valid=False,
-            original_contact=cleaned,
-            reason="Phone number contains unsupported characters.",
-        )
-    if "+" in cleaned and not cleaned.startswith("+"):
-        return ContactValidationResult(
-            is_valid=False,
-            original_contact=cleaned,
-            reason="Phone '+' prefix may only appear at the beginning.",
-        )
-    if cleaned.count("+") > 1:
-        return ContactValidationResult(
-            is_valid=False,
-            original_contact=cleaned,
-            reason="Phone number may contain at most one '+' prefix.",
-        )
-    if cleaned.count("(") != cleaned.count(")") or cleaned.count("(") > 1:
-        return ContactValidationResult(
-            is_valid=False,
-            original_contact=cleaned,
-            reason="Phone number has unbalanced parentheses.",
-        )
-    if "(" in cleaned and cleaned.index("(") > cleaned.index(")"):
-        return ContactValidationResult(
-            is_valid=False,
-            original_contact=cleaned,
-            reason="Phone number has malformed parentheses.",
-        )
-
-    translated = cleaned.translate(_UNICODE_DIGIT_TRANSLATION)
-    digits = "".join(ch for ch in translated if ch.isdigit())
-    has_intl_prefix = cleaned.startswith("+") or digits.startswith("00")
-    min_digits = 8 if has_intl_prefix else 10
-    max_digits = 15
-
-    if not (min_digits <= len(digits) <= max_digits):
-        return ContactValidationResult(
-            is_valid=False,
-            original_contact=cleaned,
-            reason=(
-                f"Phone number must contain {min_digits}-{max_digits} digits "
-                f"(got {len(digits)})."
-            ),
-        )
-    if len(set(digits)) <= 1:
-        return ContactValidationResult(
-            is_valid=False,
-            original_contact=cleaned,
-            reason="Phone number cannot consist of a single repeated digit.",
-        )
-
-    normalized = f"+{digits}" if cleaned.startswith("+") else digits
+    """Validates phone numbers, normalizing Pakistani inputs to +92XXXXXXXXXX while keeping E.164."""
+    result = validate_and_normalize_phone(
+        cleaned,
+        require_pakistani=False,
+        field_name="Phone number",
+    )
     return ContactValidationResult(
-        is_valid=True,
-        contact_type="phone",
+        is_valid=result.is_valid,
+        contact_type="phone" if result.is_valid else None,
         original_contact=cleaned,
-        normalized_contact=normalized,
-        reason="Valid phone number.",
+        normalized_contact=result.normalized_phone,
+        reason=result.reason,
     )
 
 

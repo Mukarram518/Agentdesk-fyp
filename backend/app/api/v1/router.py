@@ -12,6 +12,8 @@ from app.api.v1.dashboard import router as dashboard_router
 from app.api.v1.analytics import router as analytics_router
 from app.api.v1.integrations import router as integrations_router
 from app.api.v1.leads import router as leads_router
+from app.api.v1.notifications import router as notifications_router
+from app.api.v1.search import router as search_router
 from app.api.v1.webhooks import router as webhooks_router
 from app.api.v1.voice import router as voice_router
 from app.api.routes.chat import router as chat_router
@@ -36,6 +38,12 @@ api_v1_router.include_router(agents_router, prefix="/agents", tags=["Agents"])
 
 # Mount Lead Inbox and CSV export routes under v1 (/api/v1/leads)
 api_v1_router.include_router(leads_router, prefix="/leads", tags=["Leads"])
+
+# Mount Notification and preference routes under v1 (/api/v1/notifications)
+api_v1_router.include_router(notifications_router, prefix="/notifications", tags=["Notifications"])
+
+# Mount Global Search routes under v1 (/api/v1/search)
+api_v1_router.include_router(search_router, prefix="/search", tags=["Search"])
 
 # Mount Appointment management routes under v1 (/api/v1/appointments)
 api_v1_router.include_router(appointments_router, prefix="/appointments", tags=["Appointments"])

@@ -224,6 +224,7 @@ async def select_google_calendar(
     summary="Disconnect Google Calendar from the owner's business",
 )
 async def disconnect_google_calendar(
+    request: Request,
     business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
     db: AsyncSession = Depends(get_db),
 ) -> GoogleCalendarDisconnectResponse:
@@ -235,7 +236,11 @@ async def disconnect_google_calendar(
         is_mutation=True,
     )
     try:
-        return await google_calendar_service.disconnect(db, business_id=business.id)
+        return await google_calendar_service.disconnect(
+            db,
+            business_id=business.id,
+            arq_pool=getattr(request.app.state, "arq_pool", None),
+        )
     except GoogleCalendarIntegrationError as exc:
         _raise_http_from_integration_error(exc)
 
@@ -296,6 +301,7 @@ async def connect_whatsapp_integration(
     summary="Disconnect WhatsApp Cloud API from the owner's business",
 )
 async def disconnect_whatsapp_integration(
+    request: Request,
     business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
     db: AsyncSession = Depends(get_db),
     service: WhatsAppIntegrationService = Depends(lambda: whatsapp_integration_service),
@@ -308,6 +314,10 @@ async def disconnect_whatsapp_integration(
         is_mutation=True,
     )
     try:
-        return await service.disconnect(db, business_id=business.id)
+        return await service.disconnect(
+            db,
+            business_id=business.id,
+            arq_pool=getattr(request.app.state, "arq_pool", None),
+        )
     except WhatsAppIntegrationError as exc:
         _raise_http_from_whatsapp_error(exc)

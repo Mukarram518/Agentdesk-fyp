@@ -23,6 +23,7 @@ import pytest_asyncio
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from app.core.config import get_settings
+from tests.conftest import verify_test_user_email
 from app.core.database import async_session_factory
 from app.core.rate_limit import (
     enforce_chat_message_rate_limit,
@@ -100,6 +101,7 @@ async def _register_and_login(
     )
     assert reg_res.status_code == 201
     user_data = reg_res.json()["user"]
+    await verify_test_user_email(email)
 
     login_res = await async_client.post(
         "/api/v1/auth/login",

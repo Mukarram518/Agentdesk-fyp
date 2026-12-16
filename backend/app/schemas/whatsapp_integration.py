@@ -6,6 +6,7 @@ from typing import Optional
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator
 
+from app.core.validators import normalize_pakistani_phone, translate_unicode_digits
 from app.providers.messaging.base import (
     MessagingValidationError,
     normalize_whatsapp_recipient,
@@ -76,13 +77,23 @@ class WhatsAppConnectRequest(BaseModel):
             return None
         if len(cleaned) > 32:
             raise ValueError("display_phone_number must not exceed 32 characters.")
+        translated = translate_unicode_digits(cleaned)
+        digits = "".join(ch for ch in translated if ch.isdigit())
+        is_local_pk = not cleaned.startswith("+") and (
+            digits.startswith("0") or digits.startswith("92") or digits.startswith("0092")
+        )
+        if is_local_pk:
+            pk_result = normalize_pakistani_phone(cleaned, field_name="Display phone number")
+            if not pk_result.is_valid or not pk_result.normalized_phone:
+                raise ValueError(pk_result.reason)
+            return pk_result.normalized_phone
         try:
-            normalize_whatsapp_recipient(cleaned)
+            normalize_whatsapp_recipient(translated)
         except MessagingValidationError as exc:
             raise ValueError(
-                "display_phone_number must be a valid phone number with 7 to 15 digits."
+                "display_phone_number must be a valid phone number (for example +92 300 1234567)."
             ) from exc
-        return cleaned
+        return translated
 
     @field_validator("access_token")
     @classmethod

@@ -14,6 +14,7 @@ from app.core.database import async_session_factory
 from app.models import Business, BusinessMember, User
 from app.models.business import WEEKDAY_KEYS, default_operating_hours
 from app.models.business_member import MemberRole
+from tests.conftest import verify_test_user_email
 
 settings = get_settings()
 
@@ -32,6 +33,7 @@ async def _register_and_login(
     )
     assert reg_res.status_code == 201, reg_res.text
     user_data = reg_res.json()["user"]
+    await verify_test_user_email(email)
 
     login_res = await async_client.post(
         "/api/v1/auth/login",

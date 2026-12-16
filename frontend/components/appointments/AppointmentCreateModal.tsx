@@ -19,6 +19,12 @@ import {
   getDateKeyInTimezone,
   getTodayDateKeyInTimezone,
 } from "./appointment-formatters";
+import {
+  MAX_APPOINTMENT_DURATION_MINUTES,
+  normalizePakistaniPhone,
+  validateAndNormalizeEmail,
+  validateAppointmentDuration,
+} from "@/lib/validation/validators";
 
 export interface AppointmentCreateModalProps {
   isOpen: boolean;
@@ -78,6 +84,16 @@ function AppointmentCreateModalContent({
     }
   }, [initialDate, initialDuration, onFetchAvailability]);
 
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && !isSubmitting) {
+        onClose();
+      }
+    };
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [isSubmitting, onClose]);
+
   const handleDateChange = (nextDate: string) => {
     setTargetDate(nextDate);
     setSelectedSlotIso("");
@@ -118,6 +134,32 @@ function AppointmentCreateModalContent({
       return;
     }
 
+    let normalizedPhone: string | null = null;
+    if (cleanPhone) {
+      const phoneCheck = normalizePakistaniPhone(cleanPhone, "Customer phone number");
+      if (!phoneCheck.isValid || !phoneCheck.normalized) {
+        setValidationError(phoneCheck.error || "Please enter a valid Pakistani phone number.");
+        return;
+      }
+      normalizedPhone = phoneCheck.normalized;
+    }
+
+    let normalizedEmail: string | null = null;
+    if (cleanEmail) {
+      const emailCheck = validateAndNormalizeEmail(cleanEmail, "Customer email");
+      if (!emailCheck.isValid || !emailCheck.normalized) {
+        setValidationError(emailCheck.error || "Please enter a valid email address.");
+        return;
+      }
+      normalizedEmail = emailCheck.normalized;
+    }
+
+    const durationErr = validateAppointmentDuration(durationMinutes);
+    if (durationErr) {
+      setValidationError(durationErr);
+      return;
+    }
+
     let scheduledAtIso = selectedSlotIso;
     if (!scheduledAtIso && targetDate && customTime) {
       scheduledAtIso =
@@ -132,8 +174,8 @@ function AppointmentCreateModalContent({
 
     const payload: AppointmentCreatePayload = {
       customer_name: cleanName,
-      customer_phone: cleanPhone || null,
-      customer_email: cleanEmail || null,
+      customer_phone: normalizedPhone,
+      customer_email: normalizedEmail,
       scheduled_at: scheduledAtIso,
       duration_minutes: durationMinutes,
       service: cleanService || null,
@@ -315,6 +357,7 @@ function AppointmentCreateModalContent({
                 id="create-appt-duration"
                 type="number"
                 min={1}
+                max={MAX_APPOINTMENT_DURATION_MINUTES}
                 value={durationMinutes}
                 onChange={(e) => handleDurationChange(e.target.value)}
                 className="w-full px-3 py-2 rounded-lg border border-border-main bg-white text-main-text focus:outline-none focus:ring-2 focus:ring-cherry/30"

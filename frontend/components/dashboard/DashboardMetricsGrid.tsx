@@ -47,9 +47,11 @@ export function DashboardMetricsGrid({
       {/* Card 1: Conversations */}
       <button
         type="button"
-        onClick={() => onSelectTab("conversations")}
+        onClick={() =>
+          onSelectTab(activeTab === "conversations" ? "all" : "conversations")
+        }
         aria-pressed={activeTab === "conversations"}
-        className={`p-5 rounded-xl border transition cursor-pointer text-left ${
+        className={`p-5 rounded-xl border transition cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40 ${
           activeTab === "conversations"
             ? "bg-white border-cherry ring-1 ring-cherry/30 shadow-xs"
             : "bg-white border-border-main hover:border-cherry/40 hover:shadow-xs"
@@ -89,9 +91,9 @@ export function DashboardMetricsGrid({
       {/* Card 2: Leads */}
       <button
         type="button"
-        onClick={() => onSelectTab("leads")}
+        onClick={() => onSelectTab(activeTab === "leads" ? "all" : "leads")}
         aria-pressed={activeTab === "leads"}
-        className={`p-5 rounded-xl border transition cursor-pointer text-left ${
+        className={`p-5 rounded-xl border transition cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40 ${
           activeTab === "leads"
             ? "bg-white border-cherry ring-1 ring-cherry/30 shadow-xs"
             : "bg-white border-border-main hover:border-cherry/40 hover:shadow-xs"
@@ -131,9 +133,11 @@ export function DashboardMetricsGrid({
       {/* Card 3: Upcoming Appointments */}
       <button
         type="button"
-        onClick={() => onSelectTab("appointments")}
+        onClick={() =>
+          onSelectTab(activeTab === "appointments" ? "all" : "appointments")
+        }
         aria-pressed={activeTab === "appointments"}
-        className={`p-5 rounded-xl border transition cursor-pointer text-left ${
+        className={`p-5 rounded-xl border transition cursor-pointer text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40 ${
           activeTab === "appointments"
             ? "bg-white border-cherry ring-1 ring-cherry/30 shadow-xs"
             : "bg-white border-border-main hover:border-cherry/40 hover:shadow-xs"
@@ -169,7 +173,7 @@ export function DashboardMetricsGrid({
       {/* Card 4: Active Agents */}
       <Link
         href="/agents"
-        className="p-5 rounded-xl border bg-white border-border-main hover:border-cherry/40 hover:shadow-xs transition text-left flex flex-col justify-between"
+        className="p-5 rounded-xl border bg-white border-border-main hover:border-cherry/40 hover:shadow-xs transition text-left flex flex-col justify-between focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40"
       >
         <div>
           <div className="flex items-center justify-between mb-3">
@@ -187,7 +191,7 @@ export function DashboardMetricsGrid({
             >
               {placeholder ?? activeAgents}
             </span>
-            <span className="text-xs text-secondary-text">of 3 modules on</span>
+            <span className="text-xs text-secondary-text">of 3 assistants on</span>
           </div>
         </div>
         <div className="mt-3 flex items-center justify-between text-[11px] text-muted-text">

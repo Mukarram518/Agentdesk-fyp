@@ -248,8 +248,12 @@ async def get_verified_widget_business(
             detail="Origin is not authorized for this business or widget token.",
         )
 
-    # Confirm origin remains explicitly permitted in the business's current allowed_origins
-    verify_business_origin(policy_request_origin, business, is_preview=False)
+    # Public hosted shareable links must originate from a trusted first-party frontend origin;
+    # third-party embeds must match the business's explicit allowed_origins list.
+    if payload.is_hosted_link:
+        verify_business_origin(policy_request_origin, business, is_preview=True)
+    else:
+        verify_business_origin(policy_request_origin, business, is_preview=False)
 
     return business
 

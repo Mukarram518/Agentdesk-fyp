@@ -74,6 +74,13 @@ export function DocumentSection() {
       return;
     }
 
+    if (file.size === 0) {
+      setLocalError(
+        `File "${file.name}" is empty (0 bytes). Please choose a valid PDF or DOCX file.`
+      );
+      return;
+    }
+
     if (file.size > MAX_FILE_SIZE_BYTES) {
       setLocalError(
         `File "${file.name}" exceeds the 5 MB limit (${formatFileSize(file.size)}). Please choose a smaller file.`

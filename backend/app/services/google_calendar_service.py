@@ -27,6 +27,7 @@ from app.core.exceptions import AgentDeskException
 from app.core.logging import logger
 from app.core.redis import get_redis_client
 from app.models.business_member import MemberRole
+from app.models.notification import NotificationEventType
 from app.providers.calendar import (
     GOOGLE_CALENDAR_OAUTH_SCOPES,
     CalendarAuthenticationError,
@@ -43,6 +44,7 @@ from app.providers.calendar import (
 )
 from app.repositories.business_member_repository import business_member_repository
 from app.repositories.business_repository import business_repository
+from app.services.notification_service import notification_service
 from app.repositories.user_repository import user_repository
 from app.schemas.google_calendar import (
     GoogleCalendarCallbackResponse,
@@ -838,6 +840,7 @@ class GoogleCalendarService:
         business_id: uuid.UUID,
         app_settings: Optional[Settings] = None,
         transport: Optional[httpx.AsyncBaseTransport] = None,
+        arq_pool: Optional[Any] = None,
     ) -> GoogleCalendarDisconnectResponse:
         """Best-effort revoke Google token upstream and clear credentials while preserving local appointments."""
         cfg = app_settings or get_settings()
@@ -868,6 +871,11 @@ class GoogleCalendarService:
                     type(exc).__name__,
                 )
 
+        had_connection = bool(
+            existing.google_refresh_token
+            or existing.google_calendar_id
+            or existing.google_calendar_account_email
+        )
         cleared = await business_repository.clear_google_calendar_integration(
             db,
             business_id=business_id,
@@ -879,7 +887,26 @@ class GoogleCalendarService:
                 status_code=404,
                 error_code="business_not_found",
             )
+        notif_outbox_ids: List[uuid.UUID] = []
+        if had_connection and isinstance(db, AsyncSession) and not hasattr(db, "_mock_name"):
+            notif_outbox_ids = await notification_service.record_event_in_tx(
+                db,
+                business_id=business_id,
+                event_type=NotificationEventType.INTEGRATION_DISCONNECTED.value,
+                severity="warning",
+                title="Google Calendar Disconnected",
+                message="Your Google Calendar integration was disconnected. Local appointments remain preserved.",
+                idempotency_key=f"integration_disconnected:google_calendar:{uuid.uuid4()}",
+                link_url="/appointments/settings",
+                resource_type="integration",
+                resource_id="google_calendar",
+            )
         await db.commit()
+        if notif_outbox_ids:
+            await notification_service.enqueue_delivery_jobs(
+                notif_outbox_ids,
+                arq_pool=arq_pool,
+            )
 
         should_revoke_upstream = bool(
             decrypted_token

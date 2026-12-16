@@ -22,6 +22,7 @@ from httpx import AsyncClient
 import pytest
 import pytest_asyncio
 from redis.exceptions import ConnectionError as RedisConnectionError
+from tests.conftest import verify_test_user_email
 
 from app.core.config import get_settings
 from app.core.database import async_session_factory
@@ -78,6 +79,7 @@ async def _register_and_login(async_client: AsyncClient) -> Tuple[dict, str]:
     )
     assert reg_res.status_code == 201
     user_data = reg_res.json()["user"]
+    await verify_test_user_email(email)
 
     login_res = await async_client.post(
         "/api/v1/auth/login",
@@ -510,3 +512,125 @@ async def test_cors_preflight_never_bypasses_business_origin_jwt_or_revocation(
         headers={"X-Widget-Token": token_v2, "Origin": PUBLIC_ORIGIN},
     )
     assert removed_res.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_dashboard_preview_preflight_with_x_requested_with_and_post_flow(
+    async_client: AsyncClient,
+):
+    """Dashboard preview preflight allows X-Requested-With only for configured CORS_ORIGINS."""
+    # 1. Exact browser preflight for dashboard preview chat POST (includes X-Requested-With from ApiClient)
+    preflight_ok = await async_client.options(
+        "/api/v1/chat/messages",
+        headers={
+            "Origin": DASHBOARD_ORIGIN,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type, x-requested-with, x-widget-token",
+        },
+    )
+    assert preflight_ok.status_code == 200, preflight_ok.text
+    assert preflight_ok.headers.get("access-control-allow-origin") == DASHBOARD_ORIGIN
+    assert preflight_ok.headers.get("access-control-allow-credentials") == "true"
+    assert preflight_ok.headers.get("access-control-allow-methods") == "POST, OPTIONS"
+    assert (
+        preflight_ok.headers.get("access-control-allow-headers")
+        == "Authorization, Content-Type, X-Requested-With, X-Widget-Token"
+    )
+
+    # 2. Untrusted/non-dashboard origins MUST NOT be allowed to send X-Requested-With or arbitrary headers
+    preflight_public_xrw = await async_client.options(
+        "/api/v1/chat/messages",
+        headers={
+            "Origin": PUBLIC_ORIGIN,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type, x-requested-with, x-widget-token",
+        },
+    )
+    assert preflight_public_xrw.status_code == 400
+    assert "access-control-allow-origin" not in preflight_public_xrw.headers
+
+    preflight_untrusted = await async_client.options(
+        "/api/v1/chat/messages",
+        headers={
+            "Origin": "http://evil.example",
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type, x-requested-with, x-widget-token",
+        },
+    )
+    assert preflight_untrusted.status_code == 400
+    assert "access-control-allow-origin" not in preflight_untrusted.headers
+
+    # Even configured dashboard origins still reject disallowed custom headers on /chat/messages
+    preflight_bad_header = await async_client.options(
+        "/api/v1/chat/messages",
+        headers={
+            "Origin": DASHBOARD_ORIGIN,
+            "Access-Control-Request-Method": "POST",
+            "Access-Control-Request-Headers": "content-type, x-evil-header",
+        },
+    )
+    assert preflight_bad_header.status_code == 400
+    assert "access-control-allow-origin" not in preflight_bad_header.headers
+
+    # 3. Preview token -> POST /api/v1/chat/messages succeeds with X-Requested-With + X-Widget-Token
+    _, cookie_val = await _register_and_login(async_client)
+    biz_res = await async_client.post(
+        "/api/v1/businesses",
+        json={"name": f"Preview Flow {uuid.uuid4().hex[:6]}"},
+        headers={
+            "Authorization": f"Bearer {cookie_val}",
+            "Origin": DASHBOARD_ORIGIN,
+        },
+    )
+    assert biz_res.status_code == 201
+
+    prev_res = await async_client.post(
+        "/api/v1/chat/preview-token",
+        headers={
+            "Authorization": f"Bearer {cookie_val}",
+            "Origin": DASHBOARD_ORIGIN,
+            "X-Requested-With": "XMLHttpRequest",
+        },
+    )
+    assert prev_res.status_code == 200
+    preview_token = prev_res.json()["token"]
+
+    # Missing token fails 401; missing Origin fails 403
+    no_tok_res = await async_client.post(
+        "/api/v1/chat/messages",
+        json={"message": "No token", "request_id": str(uuid.uuid4())},
+        headers={"Origin": DASHBOARD_ORIGIN, "X-Requested-With": "XMLHttpRequest"},
+    )
+    assert no_tok_res.status_code == 401
+
+    no_origin_res = await async_client.post(
+        "/api/v1/chat/messages",
+        json={"message": "No origin", "request_id": str(uuid.uuid4())},
+        headers={"X-Widget-Token": preview_token, "X-Requested-With": "XMLHttpRequest"},
+    )
+    assert no_origin_res.status_code == 403
+
+    with patch.object(
+        chat_service.orchestrator,
+        "handle_turn",
+        return_value=AgentTurnOutput(
+            response="Preview reply with X-Requested-With.",
+            language=LanguageCode.EN,
+            intent=IntentType.FAQ,
+            agent=AgentType.CHAT,
+            confidence=0.95,
+        ),
+    ):
+        post_res = await async_client.post(
+            "/api/v1/chat/messages",
+            json={"message": "Hello from preview", "request_id": str(uuid.uuid4())},
+            headers={
+                "Origin": DASHBOARD_ORIGIN,
+                "X-Widget-Token": preview_token,
+                "X-Requested-With": "XMLHttpRequest",
+            },
+        )
+    assert post_res.status_code == 200, post_res.text
+    assert post_res.headers.get("access-control-allow-origin") == DASHBOARD_ORIGIN
+    assert post_res.headers.get("access-control-allow-credentials") == "true"
+    assert post_res.json()["message"]["content"] == "Preview reply with X-Requested-With."

@@ -55,10 +55,27 @@ export function ConversationList({ conversations }: ConversationListProps) {
                       {item.message_count}{" "}
                       {item.message_count === 1 ? "message" : "messages"}
                     </span>
+                    {item.customer_name && (
+                      <span dir="auto" className="text-[11px] text-main-text font-medium">
+                        {item.customer_name}
+                      </span>
+                    )}
                     {item.channel === "whatsapp" && item.external_contact_id && (
                       <span className="text-[11px] text-secondary-text font-medium">
                         Contact: {item.external_contact_id}
                       </span>
+                    )}
+                    {item.linked_lead && (
+                      <Badge variant="outline" className="text-[10px]">
+                        Lead: {item.linked_lead.score.toUpperCase()}
+                      </Badge>
+                    )}
+                    {item.linked_appointments && item.linked_appointments.length > 0 && (
+                      <Badge variant="outline" className="text-[10px]">
+                        {item.linked_appointments.length === 1
+                          ? "1 Booking"
+                          : `${item.linked_appointments.length} Bookings`}
+                      </Badge>
                     )}
                     {outcomeLabel && (
                       <Badge variant="indigo" className="text-[10px]">

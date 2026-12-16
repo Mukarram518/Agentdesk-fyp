@@ -51,6 +51,15 @@ PUBLIC_WIDGET_ALLOW_HEADERS: Tuple[str, ...] = (
 PUBLIC_WIDGET_ALLOWED_HEADERS_LOWER: FrozenSet[str] = frozenset(
     h.lower() for h in PUBLIC_WIDGET_ALLOW_HEADERS
 )
+DASHBOARD_WIDGET_ALLOW_HEADERS: Tuple[str, ...] = (
+    "Authorization",
+    "Content-Type",
+    "X-Requested-With",
+    "X-Widget-Token",
+)
+DASHBOARD_WIDGET_ALLOWED_HEADERS_LOWER: FrozenSet[str] = frozenset(
+    h.lower() for h in DASHBOARD_WIDGET_ALLOW_HEADERS
+)
 DASHBOARD_SAFELISTED_HEADERS: FrozenSet[str] = frozenset(
     {"accept", "accept-language", "content-language", "content-type"}
 )
@@ -213,10 +222,15 @@ class RouteScopedCORSMiddleware:
             failures.append("method")
 
         if is_public_widget_route:
+            allowed_widget_headers_lower = (
+                DASHBOARD_WIDGET_ALLOWED_HEADERS_LOWER
+                if allow_credentials
+                else PUBLIC_WIDGET_ALLOWED_HEADERS_LOWER
+            )
             if requested_headers_raw is not None and requested_headers_raw.strip():
                 for part in requested_headers_raw.split(","):
                     hdr = part.strip().lower()
-                    if not hdr or hdr not in PUBLIC_WIDGET_ALLOWED_HEADERS_LOWER:
+                    if not hdr or hdr not in allowed_widget_headers_lower:
                         failures.append("headers")
                         break
         else:
@@ -246,7 +260,9 @@ class RouteScopedCORSMiddleware:
 
         if is_public_widget_route:
             response_headers["Access-Control-Allow-Headers"] = ", ".join(
-                PUBLIC_WIDGET_ALLOW_HEADERS
+                DASHBOARD_WIDGET_ALLOW_HEADERS
+                if allow_credentials
+                else PUBLIC_WIDGET_ALLOW_HEADERS
             )
         elif requested_headers_raw and requested_headers_raw.strip():
             response_headers["Access-Control-Allow-Headers"] = requested_headers_raw.strip()

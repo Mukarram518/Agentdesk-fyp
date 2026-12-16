@@ -127,6 +127,9 @@ def test_alembic_migration_configuration():
         "0016_whatsapp_foundation",
         "0017_whatsapp_delivery_states",
         "0018_analytics_snapshots",
+        "0019_notification_email",
+        "0020_notifications_system",
+        "0021_auth_verify_and_reset",
     )
 
 
@@ -209,5 +212,8 @@ def test_alembic_accepts_test_database_in_testing_mode():
             "0016_whatsapp_foundation",
             "0017_whatsapp_delivery_states",
             "0018_analytics_snapshots",
+            "0019_notification_email",
+            "0020_notifications_system",
+            "0021_auth_verify_and_reset",
         )
     )

@@ -6,7 +6,7 @@ import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
-import { Button } from "@/components/ui/Button";
+import { Button, getButtonClasses } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import {
   ConversationsIcon,
@@ -22,6 +22,9 @@ import {
 import { useAuth } from "@/lib/auth/AuthContext";
 import { useBusiness } from "@/lib/business/BusinessContext";
 import { useAgentConfig } from "@/lib/agents/use-agent-config";
+import { ChatPreviewDrawer } from "@/components/chat";
+import { detectTextDirection } from "@/lib/chat/text-direction";
+import { validateVoiceId } from "@/lib/validation/validators";
 import type { AgentTone, AgentConfigResponse, AgentConfigUpdate } from "@/types/agents";
 import { VALID_AGENT_TONES } from "@/types/agents";
 
@@ -83,6 +86,7 @@ interface AgentConfigEditorProps {
   onSave: (payload: AgentConfigUpdate) => Promise<void>;
   onRefresh: () => Promise<unknown>;
   onClearError: () => void;
+  onOpenPreview?: () => void;
 }
 
 export function AgentConfigEditor({
@@ -94,6 +98,7 @@ export function AgentConfigEditor({
   onSave,
   onRefresh,
   onClearError,
+  onOpenPreview,
 }: AgentConfigEditorProps) {
   const [form, setForm] = useState<FormState>(() => configToFormState(initialConfig));
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -176,8 +181,11 @@ export function AgentConfigEditor({
       setLocalValidationError("Greeting message cannot exceed 1000 characters.");
       return;
     }
-    if (form.voice_id.length > 100) {
-      setLocalValidationError("Voice ID cannot exceed 100 characters.");
+    const voiceCheck = validateVoiceId(form.voice_id);
+    if (!voiceCheck.isValid) {
+      setLocalValidationError(
+        voiceCheck.error || "Voice ID must be 2 to 100 characters (letters, digits, hyphens, or underscores)."
+      );
       return;
     }
     if (form.language_priority.length === 0) {
@@ -192,7 +200,7 @@ export function AgentConfigEditor({
       tone: form.tone,
       greeting: form.greeting.trim() || null,
       language_priority: form.language_priority,
-      voice_id: form.voice_id.trim() || null,
+      voice_id: voiceCheck.cleaned,
     };
 
     try {
@@ -217,8 +225,7 @@ export function AgentConfigEditor({
             </Badge>
           </div>
           <p className="text-xs sm:text-sm text-secondary-text mt-1 max-w-2xl">
-            Configure communication channels, conversational tone, greeting message, language
-            fallback priority, and browser voice simulation.
+            Configure communication channels, conversational tone, welcome message, preferred languages, and voice settings.
           </p>
         </div>
 
@@ -229,8 +236,8 @@ export function AgentConfigEditor({
             size="sm"
             onClick={onRefresh}
             disabled={isConfigLoading || isSaving}
-            aria-label="Refresh configuration from server"
-            title="Refresh configuration from server"
+            aria-label="Reload saved settings"
+            title="Reload saved settings"
           >
             <RefreshIcon
               className={`w-3.5 h-3.5 mr-1.5 ${isConfigLoading ? "animate-spin" : ""}`}
@@ -287,7 +294,7 @@ export function AgentConfigEditor({
           <button
             type="button"
             onClick={() => setSuccessMessage(null)}
-            className="text-status-success/70 hover:text-status-success text-xs font-semibold px-2 py-0.5 rounded cursor-pointer"
+            className="text-status-success/80 hover:text-status-success text-xs font-semibold px-2 py-0.5 rounded cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40"
           >
             Dismiss
           </button>
@@ -309,7 +316,7 @@ export function AgentConfigEditor({
               setLocalValidationError(null);
               onClearError();
             }}
-            className="text-status-error/70 hover:text-status-error text-xs font-semibold px-2 py-0.5 rounded cursor-pointer"
+            className="text-status-error/80 hover:text-status-error text-xs font-semibold px-2 py-0.5 rounded cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40"
           >
             Dismiss
           </button>
@@ -317,13 +324,19 @@ export function AgentConfigEditor({
       )}
 
       {isDirty && !successMessage && !localValidationError && !apiError && (
-        <div className="flex items-center justify-between px-4 py-2.5 rounded-xl bg-status-warning/10 border border-status-warning/20 text-status-warning text-xs shadow-xs">
+        <div className="flex items-center justify-between gap-3 px-4 py-2.5 rounded-xl bg-status-warning/10 border border-status-warning/20 text-status-warning text-xs shadow-xs">
           <span className="font-medium">
             You have unsaved changes. Remember to click &ldquo;Save Changes&rdquo; to apply them to your AI agents.
           </span>
-          <span className="text-[11px] underline cursor-pointer" onClick={handleReset}>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={handleReset}
+            className="text-xs underline shrink-0"
+          >
             Reset
-          </span>
+          </Button>
         </div>
       )}
 
@@ -339,15 +352,33 @@ export function AgentConfigEditor({
             </p>
           </div>
           <div className="flex items-center gap-2 flex-wrap">
-            <Link href="/voice">
-              <Button type="button" variant="outline" size="sm">
-                Launch Voice Simulator
+            {onOpenPreview && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={onOpenPreview}
+              >
+                Preview Web Chat
               </Button>
+            )}
+            <Link
+              href="/settings#web-chat-widget"
+              className={getButtonClasses({ variant: "outline", size: "sm" })}
+            >
+              Web Chat Link &amp; Embed Setup
             </Link>
-            <Link href="/settings">
-              <Button type="button" variant="outline" size="sm">
-                WhatsApp Integration Settings
-              </Button>
+            <Link
+              href="/voice"
+              className={getButtonClasses({ variant: "outline", size: "sm" })}
+            >
+              Launch Voice Simulator
+            </Link>
+            <Link
+              href="/settings"
+              className={getButtonClasses({ variant: "outline", size: "sm" })}
+            >
+              WhatsApp Integration Settings
             </Link>
           </div>
         </div>
@@ -447,7 +478,7 @@ export function AgentConfigEditor({
 
               <h3 className="text-sm font-semibold text-main-text">Voice Simulation Agent</h3>
               <p className="text-xs text-secondary-text mt-1.5 leading-relaxed">
-                Enables simulated voice calling with STT, neural TTS, and bilingual responses. If disabled, new voice sessions are blocked server-side.
+                Enables interactive voice practice sessions in Urdu and English. When disabled, new voice sessions are paused for your workspace.
               </p>
             </div>
 
@@ -489,7 +520,11 @@ export function AgentConfigEditor({
           </Badge>
         </CardHeader>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div
+          role="radiogroup"
+          aria-label="Conversational tone"
+          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4"
+        >
           {VALID_AGENT_TONES.map((toneKey) => {
             const info = TONE_DESCRIPTIONS[toneKey];
             const isSelected = form.tone === toneKey;
@@ -567,14 +602,20 @@ export function AgentConfigEditor({
         </CardHeader>
 
         <div className="space-y-3">
+          <label htmlFor="agent-greeting-input" className="sr-only">
+            Initial greeting message
+          </label>
           <textarea
             id="agent-greeting-input"
+            dir={detectTextDirection(form.greeting)}
             rows={4}
             value={form.greeting}
             onChange={handleGreetingChange}
             maxLength={1000}
             placeholder="e.g. Hello! Welcome to our clinic. How can our AI assistant help you today?"
-            className="w-full p-3.5 rounded-xl border border-border-main bg-warm-ivory/30 text-main-text text-sm focus:outline-none focus:ring-2 focus:ring-cherry/30 focus:border-cherry/60 transition resize-y leading-relaxed"
+            className={`w-full p-3.5 rounded-xl border border-border-main bg-warm-ivory/30 text-main-text text-sm focus:outline-none focus:ring-2 focus:ring-cherry/30 focus:border-cherry/60 transition resize-y leading-relaxed ${
+              detectTextDirection(form.greeting) === "rtl" ? "text-right" : "text-left"
+            }`}
           />
 
           <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
@@ -629,7 +670,7 @@ export function AgentConfigEditor({
             <div>
               <CardTitle>Language Priority</CardTitle>
               <p className="text-xs text-secondary-text mt-1">
-                Order of language preference for greetings, retrieval fallback, and voice generation.
+                Order of language preference for default welcome messages and voice replies.
               </p>
             </div>
             <Button
@@ -695,7 +736,7 @@ export function AgentConfigEditor({
             })}
 
             <p className="text-[11px] text-muted-text mt-2 leading-relaxed">
-              AgentDesk dynamically understands Urdu and English. The primary language dictates default bot initializations and voice fallback synthesis.
+              AgentDesk naturally handles both Urdu and English. Your primary language sets the default greeting and initial voice replies.
             </p>
           </div>
         </Card>
@@ -706,7 +747,7 @@ export function AgentConfigEditor({
             <div>
               <CardTitle>Voice Simulation Settings</CardTitle>
               <p className="text-xs text-secondary-text mt-1">
-                Configure custom voice identifiers for browser-based voice synthesis.
+                Customize the speaking voice used during browser voice sessions.
               </p>
             </div>
             <Badge variant={form.voice_enabled ? "success" : "default"}>
@@ -720,7 +761,8 @@ export function AgentConfigEditor({
                 htmlFor="voice-id-input"
                 className="block text-xs font-semibold text-main-text mb-1"
               >
-                Voice ID (ElevenLabs Identifier)
+                Custom Voice ID{" "}
+                <span className="text-muted-text font-normal">(optional)</span>
               </label>
               <input
                 id="voice-id-input"
@@ -728,28 +770,56 @@ export function AgentConfigEditor({
                 value={form.voice_id}
                 onChange={handleVoiceIdChange}
                 maxLength={100}
-                placeholder="e.g. 21m00Tcm4TlvDq8ikWAM (Optional)"
+                placeholder="Leave blank to use default voice"
                 className="w-full px-3.5 py-2.5 rounded-xl border border-border-main bg-warm-ivory/30 text-main-text text-sm focus:outline-none focus:ring-2 focus:ring-cherry/30 focus:border-cherry/60 transition"
               />
               <p className="text-[11px] text-muted-text mt-1.5 leading-relaxed">
-                Optional custom voice identifier. If left empty, AgentDesk will use the default business voice synthesis model.
+                Optional custom voice identifier for your workspace. Leave blank to use the built-in bilingual voice.
               </p>
             </div>
 
-            <div className="p-3.5 rounded-xl bg-warm-ivory border border-border-soft flex items-center justify-between">
+            <div className="p-3.5 rounded-xl bg-warm-ivory border border-border-soft flex items-center justify-between gap-3">
               <div>
-                <p className="text-xs font-semibold text-main-text">ElevenLabs Integration</p>
+                <p className="text-xs font-semibold text-main-text">Bilingual Voice Support</p>
                 <p className="text-[11px] text-secondary-text">
-                  Neural multi-lingual speech with natural conversational cadence.
+                  Natural spoken replies across English, Urdu, and Roman Urdu.
                 </p>
               </div>
               <Badge variant="indigo" className="text-[10px]">
-                v2 Multi-lingual
+                Urdu &amp; English
               </Badge>
             </div>
           </div>
         </Card>
       </div>
+
+      {isDirty && (
+        <div className="sticky bottom-4 z-20 p-3.5 rounded-xl bg-white/95 backdrop-blur border border-cherry/30 shadow-md flex items-center justify-between gap-3">
+          <span className="text-xs font-medium text-main-text">
+            Unsaved agent configuration changes
+          </span>
+          <div className="flex items-center gap-2 shrink-0">
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={handleReset}
+              disabled={isSaving}
+            >
+              Discard
+            </Button>
+            <Button
+              type="button"
+              variant="primary"
+              size="sm"
+              onClick={handleSubmit}
+              disabled={isSaving}
+            >
+              {isSaving ? "Saving..." : "Save Changes"}
+            </Button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
@@ -758,6 +828,7 @@ export default function AgentConfigPage() {
   const router = useRouter();
   const { isAuthenticated, isLoading: isAuthLoading } = useAuth();
   const { currentBusiness, isLoadingBusiness, businessError } = useBusiness();
+  const [isChatDrawerOpen, setIsChatDrawerOpen] = useState(false);
 
   const {
     config,
@@ -866,9 +937,17 @@ export default function AgentConfigPage() {
               await fetchConfig();
             }}
             onClearError={clearError}
+            onOpenPreview={() => setIsChatDrawerOpen(true)}
           />
         )}
       </div>
+
+      <ChatPreviewDrawer
+        isOpen={isChatDrawerOpen && Boolean(currentBusiness)}
+        onClose={() => setIsChatDrawerOpen(false)}
+        businessId={currentBusiness?.id}
+        title={currentBusiness ? `${currentBusiness.name} Assistant` : undefined}
+      />
     </AppShell>
   );
 }

@@ -208,6 +208,103 @@ async def enforce_oauth_rate_limit(
     )
 
 
+async def _enforce_ip_and_optional_account_auth_limit(
+    request: Request,
+    *,
+    scope: str,
+    ip_limit: int,
+    account_limit: Optional[int] = None,
+    identifier: Optional[str] = None,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis IP and optional hashed-account rate limits for auth actions."""
+    current_settings = get_settings()
+    client_ip = get_trusted_client_ip(
+        request, trusted_proxies=current_settings.TRUSTED_PROXY_IPS
+    )
+    window = current_settings.AUTH_RATE_LIMIT_WINDOW_SECONDS
+
+    rules: List[Tuple[str, int, int]] = [
+        (f"rate_limit:auth:{scope}:ip:{client_ip}", ip_limit, window)
+    ]
+    if identifier and account_limit is not None:
+        ident_hash = _hash_rate_limit_identifier(identifier)
+        rules.append((f"rate_limit:auth:{scope}:account:{ident_hash}", account_limit, window))
+
+    await _enforce_atomic_redis_limits(
+        rules=rules,
+        rate_limit_detail="Too many attempts. Please try again later.",
+        unavailable_detail="Authentication service temporarily unavailable. Please retry shortly.",
+        config_error_detail=f"{scope} rate-limit configuration is invalid.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_verify_email_rate_limit(
+    request: Request,
+    identifier: Optional[str] = None,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces IP + optional account rate limits for email verification code submission."""
+    current_settings = get_settings()
+    await _enforce_ip_and_optional_account_auth_limit(
+        request,
+        scope="verify_email",
+        ip_limit=current_settings.AUTH_RATE_LIMIT_VERIFY_EMAIL_IP,
+        account_limit=current_settings.AUTH_RATE_LIMIT_VERIFY_EMAIL_ACCOUNT,
+        identifier=identifier,
+        redis_client=redis_client,
+    )
+
+
+async def enforce_resend_verification_rate_limit(
+    request: Request,
+    identifier: Optional[str] = None,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces IP + optional account rate limits for resending signup verification emails."""
+    current_settings = get_settings()
+    await _enforce_ip_and_optional_account_auth_limit(
+        request,
+        scope="resend_verification",
+        ip_limit=current_settings.AUTH_RATE_LIMIT_RESEND_VERIFICATION_IP,
+        account_limit=current_settings.AUTH_RATE_LIMIT_RESEND_VERIFICATION_ACCOUNT,
+        identifier=identifier,
+        redis_client=redis_client,
+    )
+
+
+async def enforce_forgot_password_rate_limit(
+    request: Request,
+    email: str,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces IP + account rate limits for password reset requests."""
+    current_settings = get_settings()
+    await _enforce_ip_and_optional_account_auth_limit(
+        request,
+        scope="forgot_password",
+        ip_limit=current_settings.AUTH_RATE_LIMIT_FORGOT_PASSWORD_IP,
+        account_limit=current_settings.AUTH_RATE_LIMIT_FORGOT_PASSWORD_ACCOUNT,
+        identifier=email,
+        redis_client=redis_client,
+    )
+
+
+async def enforce_reset_password_rate_limit(
+    request: Request,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces IP rate limits for password reset token validation and submission."""
+    current_settings = get_settings()
+    await _enforce_ip_and_optional_account_auth_limit(
+        request,
+        scope="reset_password",
+        ip_limit=current_settings.AUTH_RATE_LIMIT_RESET_PASSWORD_IP,
+        redis_client=redis_client,
+    )
+
+
 # =====================================================================
 # Public Widget Session Rate Limiting (Phase 7A.2.3)
 # =====================================================================
@@ -689,6 +786,35 @@ async def enforce_internal_widget_embed_config_rate_limit(
     )
 
 
+async def enforce_internal_hosted_chat_session_rate_limit(
+    public_widget_id: uuid.UUID,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis per-widget rate limits on POST /api/v1/internal/widget/hosted-session.
+
+    Executed only after internal HMAC signature, timestamp, and nonce verification succeed,
+    avoiding collapsing unrelated customer browsers onto Next.js's server IP.
+    """
+    current_settings = get_settings()
+    window = current_settings.WIDGET_SESSION_RATE_LIMIT_WINDOW_SECONDS
+
+    rules: List[Tuple[str, int, int]] = [
+        (
+            f"rate_limit:hosted_chat_session:widget:{public_widget_id}",
+            current_settings.WIDGET_SESSION_RATE_LIMIT_WIDGET,
+            window,
+        ),
+    ]
+
+    await _enforce_atomic_redis_limits(
+        rules=rules,
+        rate_limit_detail="Too many public chat session requests. Please try again later.",
+        unavailable_detail="Public chat service is temporarily unavailable. Please retry shortly.",
+        config_error_detail="Hosted chat session rate-limit configuration is invalid.",
+        redis_client=redis_client,
+    )
+
+
 async def enforce_lead_export_rate_limit(
     user_id: uuid.UUID,
     business_id: uuid.UUID,
@@ -1122,5 +1248,56 @@ async def enforce_business_mutation_rate_limit(
         window_seconds=current_settings.GENERAL_RATE_LIMIT_WINDOW_SECONDS,
         rate_limit_detail="Too many business settings updates. Please try again later.",
         unavailable_detail="Business service temporarily unavailable. Please retry shortly.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_notification_rate_limit(
+    user_id: uuid.UUID,
+    business_id: uuid.UUID,
+    *,
+    is_mutation: bool,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis rate limits on owner notification reads and mutations."""
+    current_settings = get_settings()
+    if is_mutation:
+        scope = "notifications:mutation"
+        user_limit = current_settings.NOTIFICATION_MUTATION_RATE_LIMIT_USER
+        business_limit = current_settings.NOTIFICATION_MUTATION_RATE_LIMIT_BUSINESS
+    else:
+        scope = "notifications:read"
+        user_limit = current_settings.NOTIFICATION_READ_RATE_LIMIT_USER
+        business_limit = current_settings.NOTIFICATION_READ_RATE_LIMIT_BUSINESS
+
+    await _enforce_tenant_action_rate_limit(
+        scope=scope,
+        user_id=user_id,
+        business_id=business_id,
+        user_limit=user_limit,
+        business_limit=business_limit,
+        window_seconds=current_settings.GENERAL_RATE_LIMIT_WINDOW_SECONDS,
+        rate_limit_detail="Too many notification requests. Please try again later.",
+        unavailable_detail="Notification service temporarily unavailable. Please retry shortly.",
+        redis_client=redis_client,
+    )
+
+
+async def enforce_global_search_rate_limit(
+    user_id: uuid.UUID,
+    business_id: uuid.UUID,
+    redis_client: Optional[object] = None,
+) -> None:
+    """Enforces atomic Redis rate limits on owner global search requests."""
+    current_settings = get_settings()
+    await _enforce_tenant_action_rate_limit(
+        scope="search:global",
+        user_id=user_id,
+        business_id=business_id,
+        user_limit=current_settings.SEARCH_RATE_LIMIT_USER,
+        business_limit=current_settings.SEARCH_RATE_LIMIT_BUSINESS,
+        window_seconds=current_settings.GENERAL_RATE_LIMIT_WINDOW_SECONDS,
+        rate_limit_detail="Too many search requests. Please pause briefly and try again.",
+        unavailable_detail="Search service temporarily unavailable. Please retry shortly.",
         redis_client=redis_client,
     )

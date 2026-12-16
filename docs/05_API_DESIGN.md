@@ -1294,9 +1294,17 @@ POST /api/v1/businesses
 
 ```http
 
-GET /api/v1/businesses/current
+GET   /api/v1/businesses/current
 
 PATCH /api/v1/businesses/current
+
+GET   /api/v1/businesses/current/notification-settings
+
+PATCH /api/v1/businesses/current/notification-settings
+
+POST  /api/v1/businesses/current/notification-email/send-verification
+
+POST  /api/v1/businesses/current/notification-email/verify
 
 ```
 
@@ -1306,11 +1314,11 @@ Editable business configuration fields include:
 
 
 
+* `name`: business display name
 * `timezone`: IANA timezone string (default `"Asia/Karachi"`, validated via `zoneinfo`)
-* `operating_hours`: structured weekday JSONB schedule
-* `default_appointment_duration_minutes`: positive integer duration in minutes (default `30`)
-* `notification_email`: separately configurable owner alert recipient email (independent of AgentDesk login email and Google Calendar account)
-* `contacts`, `whatsapp_number`
+* `operating_hours`: structured weekday JSONB schedule (via `/current/booking-settings`)
+* `default_appointment_duration_minutes`: positive integer duration in minutes (`1`–`1440`, default `30`)
+* `notification_email`: separately configurable owner alert recipient email (independent of AgentDesk login email and Google Calendar account). Defaults/suggests owner login email; alternative emails require verification via `/current/notification-email/send-verification` and `/current/notification-email/verify` before alert delivery is enabled.
 
 
 
@@ -1344,7 +1352,35 @@ POST  /api/v1/businesses/current/widget/rotate
 
 \* `allowed_origins` stores up to 20 unique normalized HTTP/HTTPS origins (`normalize_origin()`); malformed entries, wildcards (`*`), `null`, paths, queries, fragments, and unsupported schemes are rejected with HTTP 422. An empty list (`[]`) is valid and denies public widget access by default.
 
-\* `POST /api/v1/businesses/current/widget/rotate` atomically generates a new `public_widget_id` and increments `widget_token_version` in a single database transaction, returning the new identifier and version without exposing signing secrets.
+* `POST /api/v1/businesses/current/widget/rotate` atomically generates a new `public_widget_id` and increments `widget_token_version` in a single database transaction, returning the new identifier and version without exposing signing secrets.
+
+
+
+## Public Shareable Chat Link & First-Party Hosted Session
+
+
+
+```http
+
+Next.js Route:  GET  /chat/{public_widget_id}
+
+Next.js API:    POST /api/public-chat/session
+
+Internal API:   GET  /api/v1/internal/widget/embed-config
+
+Internal API:   POST /api/v1/internal/widget/hosted-session
+
+Public Chat:    POST /api/v1/chat/messages
+
+```
+
+
+
+* `/chat/{public_widget_id}` renders inside the isolated public `(widget)` frontend route group without owner session cookies. Next.js SSR fetches sanitized display configuration (`business_name`, `chat_enabled`, `greeting`, `language_priority`) via HMAC-authenticated `GET /api/v1/internal/widget/embed-config` and never exposes `allowed_origins`, `business_id`, or secrets to the browser.
+
+* `POST /api/public-chat/session` enforces same-origin validation on Next.js and exchanges `public_widget_id` through HMAC-authenticated `POST /api/v1/internal/widget/hosted-session` for a short-lived signed `X-Widget-Token` with `is_hosted_link=True` bound strictly to the trusted first-party frontend origin and `widget_token_version`.
+
+* Third-party website embedding (`POST /api/v1/chat/widget/session` and `/widget/embed`) continues to require explicit per-business `allowed_origins` entries (deny-by-default).
 
 
 
@@ -5232,6 +5268,30 @@ The backend validates and executes tools.\*\*
 No component may bypass these boundaries without explicit architectural approval.
 
 
+
+---
+
+## Phase 17 Stage 2 — Notifications & Alert Preferences API (`/api/v1/notifications`)
+
+All routes require an authenticated business owner (`require_business_owner`), server-derived `business_id`, CSRF validation for cookie sessions, and tenant-scoped rate limiting:
+
+- `GET /api/v1/notifications` — Paginated tenant-scoped notification list (`unread_only`, `event_type`, `limit`, `offset`) plus authoritative `unread_count`.
+- `GET /api/v1/notifications/unread-count` — Lightweight unread badge counter.
+- `POST /api/v1/notifications/{notification_id}/read` — Marks a tenant-owned notification read (`404` across tenants).
+- `POST /api/v1/notifications/read-all` — Marks all unread business notifications read.
+- `GET /api/v1/notifications/preferences` — Returns channel toggles, verified email delivery readiness, SMS provider mode (zero secrets), and per-event toggles.
+- `PATCH /api/v1/notifications/preferences` — Updates channel toggles, Pakistani mobile SMS number (`+923XXXXXXXXX`), and event preferences.
+
+---
+
+---
+
+## Phase 17 Stage 3 — Global Search & Enhanced Conversation History (`/api/v1/search`, `/api/v1/conversations`)
+
+- `GET /api/v1/search?q={query}&limit={limit}` — Owner-only, tenant-scoped workspace search returning grouped items across `conversations`, `leads`, `appointments`, and `knowledge` (`limit` 1–20 per section, query 1–120 chars, SQL LIKE wildcards escaped, atomic Redis rate limit).
+- `GET /api/v1/conversations` & `GET /api/v1/conversations/{conversation_id}` — Supports optional `q` keyword filter across transcript messages, summaries, contacts, and linked leads/appointments, and returns sanitized `customer_name`, `customer_contact`, `linked_lead`, and `linked_appointments` metadata alongside transcripts.
+
+---
 
 \*\*Status: Approved Development Baseline\*\*
 

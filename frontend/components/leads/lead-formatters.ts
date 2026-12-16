@@ -144,10 +144,10 @@ export function hasActiveLeadFilters(filters: LeadFilters): boolean {
 export function formatLeadExportError(error: unknown): string {
   if (error instanceof ApiHttpError) {
     if (error.status === 429) {
-      return "Export rate limit reached (429). Please wait a moment before exporting again.";
+      return "Too many exports requested. Please wait a moment before exporting again.";
     }
     if (error.status === 503) {
-      return "CSV export is temporarily unavailable (503). Please try again shortly.";
+      return "CSV export is temporarily unavailable. Please try again shortly.";
     }
   }
   return extractLeadApiErrorMessage(error, "Failed to export leads CSV.");

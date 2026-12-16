@@ -36,6 +36,7 @@ from app.models.user import User
 from app.repositories import business_repository
 from app.schemas.business import BusinessWidgetOriginsUpdate
 from app.services.business_service import business_service
+from tests.conftest import verify_test_user_email
 
 settings = get_settings()
 
@@ -53,6 +54,7 @@ async def create_authenticated_user(
     )
     assert reg_res.status_code == 201
     user_data = reg_res.json()["user"]
+    await verify_test_user_email(email)
 
     login_res = await async_client.post(
         "/api/v1/auth/login",
@@ -120,6 +122,9 @@ def test_migration_0011_chain_and_definition():
         "0016_whatsapp_foundation",
         "0017_whatsapp_delivery_states",
         "0018_analytics_snapshots",
+        "0019_notification_email",
+        "0020_notifications_system",
+        "0021_auth_verify_and_reset",
     )
 
     mig_path = os.path.join(backend_dir, "alembic", "versions", "0011_public_widget_identity.py")

@@ -7,6 +7,7 @@ import smtplib
 import ssl
 from typing import Optional
 
+from app.core.validators import validate_and_normalize_email
 from app.providers.email.base import (
     EmailConfigurationError,
     EmailDeliveryError,
@@ -35,17 +36,18 @@ class SMTPEmailProvider(EmailProvider):
         timeout_seconds: float = 15.0,
     ) -> None:
         clean_host = host.strip() if isinstance(host, str) else ""
-        clean_from = from_email.strip() if isinstance(from_email, str) else ""
+        from_check = validate_and_normalize_email(from_email, field_name="EMAIL_FROM")
         if not clean_host:
             raise EmailConfigurationError(
                 "SMTP host (EMAIL_SMTP_HOST) is required when EMAIL_PROVIDER='smtp'.",
                 provider_name=self.provider_name,
             )
-        if not clean_from or "@" not in clean_from:
+        if not from_check.is_valid or not from_check.normalized_email:
             raise EmailConfigurationError(
                 "A valid sender address (EMAIL_FROM) is required when EMAIL_PROVIDER='smtp'.",
                 provider_name=self.provider_name,
             )
+        clean_from = from_check.normalized_email
         if use_tls and use_ssl:
             raise EmailConfigurationError(
                 "EMAIL_SMTP_USE_TLS and EMAIL_SMTP_USE_SSL cannot both be True.",
@@ -110,13 +112,32 @@ class SMTPEmailProvider(EmailProvider):
             server.send_message(mime_msg)
 
     async def send(self, message: EmailMessage) -> EmailSendResult:
-        if not message.recipient or "@" not in message.recipient:
+        recipient_check = validate_and_normalize_email(message.recipient, field_name="Recipient email")
+        if not recipient_check.is_valid or not recipient_check.normalized_email:
             raise EmailDeliveryError(
                 "Invalid email recipient address.",
                 provider_name=self.provider_name,
             )
+        normalized_reply_to: Optional[str] = None
+        if message.reply_to is not None and str(message.reply_to).strip():
+            reply_check = validate_and_normalize_email(message.reply_to, field_name="Reply-To email")
+            if not reply_check.is_valid or not reply_check.normalized_email:
+                raise EmailDeliveryError(
+                    "Invalid Reply-To email address.",
+                    provider_name=self.provider_name,
+                )
+            normalized_reply_to = reply_check.normalized_email
 
-        mime_msg, msg_id = self._build_mime_message(message)
+        normalized_msg = EmailMessage(
+            recipient=recipient_check.normalized_email,
+            subject=message.subject,
+            html_body=message.html_body,
+            text_body=message.text_body,
+            from_email=message.from_email,
+            reply_to=normalized_reply_to,
+            metadata=message.metadata,
+        )
+        mime_msg, msg_id = self._build_mime_message(normalized_msg)
         try:
             await asyncio.to_thread(self._send_sync, mime_msg)
         except EmailProviderError:

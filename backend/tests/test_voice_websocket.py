@@ -42,6 +42,7 @@ from app.repositories import (
 )
 from app.services.voice_service import voice_service
 from app.services.voice_session_store import voice_session_store
+from tests.conftest import verify_test_user_email
 
 settings = get_settings()
 TEST_VOICE_SECRET = "test_voice_ws_stage3_signing_secret_min_32_bytes_999"
@@ -60,6 +61,7 @@ async def _create_user_and_token(
     )
     assert reg.status_code == 201, reg.text
     user_id = uuid.UUID(reg.json()["user"]["id"])
+    await verify_test_user_email(email)
 
     login = await async_client.post(
         "/api/v1/auth/login",

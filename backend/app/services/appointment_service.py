@@ -10,6 +10,10 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AgentDeskException
 from app.core.logging import logger
+from app.core.validators import (
+    MAX_APPOINTMENT_DURATION_MINUTES,
+    are_phone_numbers_equivalent,
+)
 from app.models.appointment import (
     Appointment,
     AppointmentStatus,
@@ -17,6 +21,7 @@ from app.models.appointment import (
     PERMITTED_APPOINTMENT_STATUS_TRANSITIONS,
 )
 from app.models.business import Business, WEEKDAY_KEYS
+from app.models.notification import NotificationEventType
 from app.providers.calendar import (
     CalendarAuthenticationError,
     CalendarAvailabilityRequest,
@@ -61,6 +66,7 @@ from app.schemas.appointment import (
     SortOrder,
 )
 from app.services.lead_scoring import _sanitize_preserving_unicode, validate_contact
+from app.services.notification_service import notification_service
 
 
 class AppointmentServiceError(AgentDeskException):
@@ -150,8 +156,15 @@ def _validate_uuid_arg(value: Any, *, field_name: str) -> uuid.UUID:
 
 
 def _validate_positive_duration(value: Any) -> int:
-    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
-        raise AppointmentValidationError("duration_minutes must be a positive integer.")
+    if (
+        isinstance(value, bool)
+        or not isinstance(value, int)
+        or value <= 0
+        or value > MAX_APPOINTMENT_DURATION_MINUTES
+    ):
+        raise AppointmentValidationError(
+            f"duration_minutes must be an integer between 1 and {MAX_APPOINTMENT_DURATION_MINUTES}."
+        )
     return value
 
 
@@ -585,7 +598,9 @@ class AppointmentService:
                 "Appointment is not owned by this conversation."
             )
 
-        phone_matched = norm_phone is not None and appointment.customer_phone == norm_phone
+        phone_matched = norm_phone is not None and are_phone_numbers_equivalent(
+            appointment.customer_phone, norm_phone
+        )
         email_matched = norm_email is not None and appointment.customer_email == norm_email
         if not (phone_matched or email_matched):
             raise AppointmentOwnershipError(
@@ -595,7 +610,7 @@ class AppointmentService:
         if (
             norm_phone is not None
             and appointment.customer_phone is not None
-            and appointment.customer_phone != norm_phone
+            and not are_phone_numbers_equivalent(appointment.customer_phone, norm_phone)
         ) or (
             norm_email is not None
             and appointment.customer_email is not None
@@ -766,6 +781,7 @@ class AppointmentService:
         payload: AppointmentCreate,
         conversation_id: Optional[uuid.UUID] = None,
         now_utc: Optional[datetime] = None,
+        arq_pool: Optional[Any] = None,
     ) -> Appointment:
         """Creates an owner-initiated or verified local appointment under concurrency protection."""
         if not isinstance(payload, AppointmentCreate):
@@ -840,6 +856,7 @@ class AppointmentService:
             db,
             business_id=business_id,
         )
+        notif_outbox_ids: List[uuid.UUID] = []
         try:
             await self._ensure_no_overlap(
                 db,
@@ -860,6 +877,22 @@ class AppointmentService:
                 google_event_id=created_google_event_id,
                 status=status_value,
             )
+            if _is_real_async_session(db):
+                notif_outbox_ids = await notification_service.record_event_in_tx(
+                    db,
+                    business_id=business_id,
+                    event_type=NotificationEventType.BOOKING_CREATED.value,
+                    severity="success",
+                    title="New Appointment Booked",
+                    message=(
+                        f"{appointment.customer_name} booked an appointment for "
+                        f"{appointment.scheduled_at.strftime('%Y-%m-%d %H:%M UTC')}."
+                    ),
+                    idempotency_key=f"booking_created:{appointment.id}",
+                    link_url="/appointments",
+                    resource_type="appointment",
+                    resource_id=str(appointment.id),
+                )
             appointment = await self._commit_short_transaction(db, appointment)
         except AppointmentConflictError:
             await self._rollback_on_error(db)
@@ -909,6 +942,11 @@ class AppointmentService:
             f"scheduled_at={appointment.scheduled_at.isoformat()} duration={appointment.duration_minutes} "
             f"status={appointment.status}"
         )
+        if notif_outbox_ids:
+            await notification_service.enqueue_delivery_jobs(
+                notif_outbox_ids,
+                arq_pool=arq_pool,
+            )
         return appointment
 
     async def update_appointment(
@@ -919,6 +957,7 @@ class AppointmentService:
         appointment_id: uuid.UUID,
         payload: AppointmentUpdate,
         now_utc: Optional[datetime] = None,
+        arq_pool: Optional[Any] = None,
     ) -> Appointment:
         """Updates, reschedules, or transitions a tenant-owned appointment."""
         _validate_uuid_arg(business_id, field_name="business_id")
@@ -938,7 +977,6 @@ class AppointmentService:
 
         fields_set = payload.model_fields_set
         has_schedule_fields = ("scheduled_at" in fields_set) or ("duration_minutes" in fields_set)
-        existing_id = existing.id
         existing_google_event_id = existing.google_event_id
         business_timezone = business.timezone
         old_start_utc = existing.scheduled_at.astimezone(timezone.utc)
@@ -1123,6 +1161,7 @@ class AppointmentService:
             db,
             business_id=business_id,
         )
+        notif_outbox_ids: List[uuid.UUID] = []
         try:
             locked = await self.appointment_repo.get_by_id(
                 db,
@@ -1132,6 +1171,13 @@ class AppointmentService:
             )
             if locked is None:
                 raise AppointmentNotFoundError()
+            prev_status = locked.status
+            prev_start = (
+                locked.scheduled_at.astimezone(timezone.utc)
+                if locked.scheduled_at.tzinfo is not None
+                else locked.scheduled_at.replace(tzinfo=timezone.utc)
+            )
+            prev_duration = locked.duration_minutes
             if has_schedule_fields:
                 await self._ensure_no_overlap(
                     db,
@@ -1156,6 +1202,49 @@ class AppointmentService:
             if updated is None:
                 await self._rollback_on_error(db)
                 raise AppointmentNotFoundError()
+            if _is_real_async_session(db):
+                if (
+                    next_status == AppointmentStatus.CANCELLED.value
+                    and prev_status != AppointmentStatus.CANCELLED.value
+                ):
+                    notif_outbox_ids = await notification_service.record_event_in_tx(
+                        db,
+                        business_id=business_id,
+                        event_type=NotificationEventType.BOOKING_CANCELLED.value,
+                        severity="warning",
+                        title="Appointment Cancelled",
+                        message=(
+                            f"Appointment for {updated.customer_name} "
+                            f"({updated.scheduled_at.strftime('%Y-%m-%d %H:%M UTC')}) was cancelled."
+                        ),
+                        idempotency_key=f"booking_cancelled:{locked.id}",
+                        link_url="/appointments",
+                        resource_type="appointment",
+                        resource_id=str(locked.id),
+                    )
+                elif (
+                    new_start_utc != prev_start
+                    or new_duration != prev_duration
+                    or (
+                        next_status == AppointmentStatus.RESCHEDULED.value
+                        and prev_status != AppointmentStatus.RESCHEDULED.value
+                    )
+                ):
+                    notif_outbox_ids = await notification_service.record_event_in_tx(
+                        db,
+                        business_id=business_id,
+                        event_type=NotificationEventType.BOOKING_RESCHEDULED.value,
+                        severity="info",
+                        title="Appointment Rescheduled",
+                        message=(
+                            f"Appointment for {updated.customer_name} was moved to "
+                            f"{updated.scheduled_at.strftime('%Y-%m-%d %H:%M UTC')}."
+                        ),
+                        idempotency_key=f"booking_rescheduled:{locked.id}:{updated.scheduled_at.isoformat()}:{updated.duration_minutes}",
+                        link_url="/appointments",
+                        resource_type="appointment",
+                        resource_id=str(locked.id),
+                    )
             updated = await self._commit_short_transaction(db, updated)
         except Exception as exc:
             await self._rollback_on_error(db)
@@ -1184,6 +1273,11 @@ class AppointmentService:
             f"Appointment updated: appointment_id={updated.id} business_id={business_id} "
             f"status={updated.status} scheduled_at={updated.scheduled_at.isoformat()}"
         )
+        if notif_outbox_ids:
+            await notification_service.enqueue_delivery_jobs(
+                notif_outbox_ids,
+                arq_pool=arq_pool,
+            )
         return updated
 
     async def cancel_appointment(
@@ -1192,6 +1286,7 @@ class AppointmentService:
         *,
         business_id: uuid.UUID,
         appointment_id: uuid.UUID,
+        arq_pool: Optional[Any] = None,
     ) -> Appointment:
         """Cancels a tenant-owned pending/confirmed/rescheduled appointment, freeing its slot."""
         _validate_uuid_arg(business_id, field_name="business_id")
@@ -1232,6 +1327,7 @@ class AppointmentService:
             db,
             business_id=business_id,
         )
+        notif_outbox_ids: List[uuid.UUID] = []
         try:
             locked = await self.appointment_repo.get_by_id(
                 db,
@@ -1259,6 +1355,22 @@ class AppointmentService:
             if updated is None:
                 await self._rollback_on_error(db)
                 raise AppointmentNotFoundError()
+            if _is_real_async_session(db):
+                notif_outbox_ids = await notification_service.record_event_in_tx(
+                    db,
+                    business_id=business_id,
+                    event_type=NotificationEventType.BOOKING_CANCELLED.value,
+                    severity="warning",
+                    title="Appointment Cancelled",
+                    message=(
+                        f"Appointment for {updated.customer_name} "
+                        f"({updated.scheduled_at.strftime('%Y-%m-%d %H:%M UTC')}) was cancelled."
+                    ),
+                    idempotency_key=f"booking_cancelled:{locked.id}",
+                    link_url="/appointments",
+                    resource_type="appointment",
+                    resource_id=str(locked.id),
+                )
             updated = await self._commit_short_transaction(db, updated)
         except (AppointmentNotFoundError, AppointmentTransitionError):
             raise
@@ -1269,6 +1381,11 @@ class AppointmentService:
         logger.info(
             f"Appointment cancelled: appointment_id={updated.id} business_id={business_id}"
         )
+        if notif_outbox_ids:
+            await notification_service.enqueue_delivery_jobs(
+                notif_outbox_ids,
+                arq_pool=arq_pool,
+            )
         return updated
 
     async def create_customer_appointment(
@@ -1299,13 +1416,36 @@ class AppointmentService:
                 "Conversation does not belong to the authorized business."
             )
 
-        payload = AppointmentCreate(
-            customer_name=customer_name,
+        norm_phone, norm_email = _normalize_customer_contacts(
             customer_phone=customer_phone,
             customer_email=customer_email,
-            scheduled_at=scheduled_at,
-            duration_minutes=duration_minutes,
-            service=service,
+            require_at_least_one=True,
+        )
+        clean_name = _sanitize_preserving_unicode(
+            customer_name,
+            field_name="customer_name",
+            max_length=255,
+        )
+        if not clean_name:
+            raise AppointmentValidationError("customer_name must contain a valid non-blank customer name.")
+        clean_service = _sanitize_preserving_unicode(
+            service,
+            field_name="service",
+            max_length=255,
+        )
+        normalized_duration = (
+            _validate_positive_duration(duration_minutes)
+            if duration_minutes is not None
+            else None
+        )
+        normalized_scheduled = _normalize_utc(scheduled_at, field_name="scheduled_at")
+        payload = AppointmentCreate.model_construct(
+            customer_name=clean_name,
+            customer_phone=norm_phone,
+            customer_email=norm_email,
+            scheduled_at=normalized_scheduled,
+            duration_minutes=normalized_duration,
+            service=clean_service,
             status=AppointmentStatus.CONFIRMED,
         )
         return await self.create_appointment(

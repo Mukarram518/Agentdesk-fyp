@@ -22,7 +22,12 @@ from app.schemas.business import (
     BusinessBookingSettingsResponse,
     BusinessBookingSettingsUpdate,
     BusinessCreate,
+    BusinessNotificationEmailUpdate,
+    BusinessNotificationEmailVerificationSendResponse,
+    BusinessNotificationEmailVerifyRequest,
+    BusinessNotificationSettingsResponse,
     BusinessResponse,
+    BusinessUpdate,
     BusinessWidgetOriginsUpdate,
     BusinessWidgetRotateRequest,
     BusinessWidgetRotateResponse,
@@ -106,6 +111,143 @@ async def get_current_business(
     """
     business, membership = business_and_member
     return BusinessResponse.from_orm_business(business, role=membership.role)
+
+
+@router.patch(
+    "/current",
+    response_model=BusinessResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Update current business settings (owner only)",
+)
+async def update_current_business(
+    payload: BusinessUpdate,
+    business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> BusinessResponse:
+    """Updates owner-configurable business fields including independent notification_email."""
+    business, membership = business_and_member
+    await enforce_business_mutation_rate_limit(membership.user_id, business.id)
+    updated = await business_service.update_current_business(
+        db,
+        business_id=business.id,
+        owner_login_email=user.email,
+        fields_set=set(payload.model_fields_set),
+        name=payload.name,
+        notification_email=payload.notification_email,
+        timezone_name=payload.timezone,
+        default_appointment_duration_minutes=payload.default_appointment_duration_minutes,
+    )
+    await db.commit()
+    await db.refresh(updated)
+    return BusinessResponse.from_orm_business(updated, role=membership.role)
+
+
+@router.get(
+    "/current/notification-settings",
+    response_model=BusinessNotificationSettingsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Get current business notification email settings (owner only)",
+)
+async def get_current_business_notification_settings(
+    business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> BusinessNotificationSettingsResponse:
+    """Returns independent notification, login, and Google Calendar email metadata."""
+    business, _ = business_and_member
+    data = await business_service.get_notification_settings(
+        db,
+        business_id=business.id,
+        owner_login_email=user.email,
+    )
+    return BusinessNotificationSettingsResponse(**data)
+
+
+@router.patch(
+    "/current/notification-settings",
+    response_model=BusinessNotificationSettingsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Update current business notification email (owner only)",
+)
+async def update_current_business_notification_settings(
+    payload: BusinessNotificationEmailUpdate,
+    business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> BusinessNotificationSettingsResponse:
+    """Configures or clears the business notification recipient email cleanly."""
+    business, membership = business_and_member
+    await enforce_business_mutation_rate_limit(membership.user_id, business.id)
+    updated = await business_service.update_notification_email(
+        db,
+        business_id=business.id,
+        owner_login_email=user.email,
+        notification_email=payload.notification_email,
+    )
+    await db.commit()
+    await db.refresh(updated)
+    data = business_service.build_notification_settings_payload(
+        updated,
+        owner_login_email=user.email,
+    )
+    return BusinessNotificationSettingsResponse(**data)
+
+
+@router.post(
+    "/current/notification-email/send-verification",
+    response_model=BusinessNotificationEmailVerificationSendResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Send verification email for alternative notification recipient (owner only)",
+)
+async def send_notification_email_verification(
+    business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
+    db: AsyncSession = Depends(get_db),
+) -> BusinessNotificationEmailVerificationSendResponse:
+    """Generates and emails a verification link/code to the configured alternative notification email."""
+    business, membership = business_and_member
+    await enforce_business_mutation_rate_limit(membership.user_id, business.id)
+    recipient_email, expires_minutes = (
+        await business_service.send_notification_email_verification(
+            db,
+            business_id=business.id,
+        )
+    )
+    return BusinessNotificationEmailVerificationSendResponse(
+        sent=True,
+        recipient_email=recipient_email,
+        expires_in_minutes=expires_minutes,
+        message=f"Verification email sent to {recipient_email}.",
+    )
+
+
+@router.post(
+    "/current/notification-email/verify",
+    response_model=BusinessNotificationSettingsResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Confirm alternative notification email verification token (owner only)",
+)
+async def verify_notification_email(
+    payload: BusinessNotificationEmailVerifyRequest,
+    business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+) -> BusinessNotificationSettingsResponse:
+    """Confirms the verification token and enables notification delivery to the alternative email."""
+    business, membership = business_and_member
+    await enforce_business_mutation_rate_limit(membership.user_id, business.id)
+    updated = await business_service.verify_notification_email(
+        db,
+        business_id=business.id,
+        token=payload.token,
+    )
+    await db.commit()
+    await db.refresh(updated)
+    data = business_service.build_notification_settings_payload(
+        updated,
+        owner_login_email=user.email,
+    )
+    return BusinessNotificationSettingsResponse(**data)
 
 
 @router.get(

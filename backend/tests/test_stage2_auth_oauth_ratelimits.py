@@ -35,6 +35,7 @@ from app.services.google_calendar_service import (
     GOOGLE_OAUTH_REVOKE_URL,
     google_calendar_service,
 )
+from tests.conftest import verify_test_user_email
 
 settings = get_settings()
 
@@ -52,6 +53,7 @@ async def _register_and_login(async_client: AsyncClient) -> Tuple[dict, str]:
     )
     assert reg.status_code == 201, reg.text
     user = reg.json()["user"]
+    await verify_test_user_email(email)
     login = await async_client.post(
         "/api/v1/auth/login",
         json={"email": email, "password": password},

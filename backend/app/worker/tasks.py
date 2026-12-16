@@ -7,6 +7,7 @@ Defines background tasks executed by the ARQ worker process:
 - Strict non-retry of permanent document errors (unsupported formats, corruption, etc.).
 """
 
+from datetime import datetime, timezone
 from typing import Any, Dict, Union
 import uuid
 
@@ -14,10 +15,15 @@ from arq.worker import Retry
 
 from app.core.database import async_session_factory
 from app.core.logging import logger
+from app.models.notification import NotificationEventType
 from app.providers.embeddings import get_embedding_provider
 from app.providers.storage import get_storage_provider
 from app.repositories.knowledge_file_repository import knowledge_file_repository
 from app.repositories.knowledge_repository import knowledge_repository
+from app.repositories.lead_outbox_repository import (
+    OUTBOX_RECOVERY_BATCH_SIZE,
+    compute_outbox_backoff_seconds,
+)
 from app.services.document_processing_service import (
     DocumentProcessingResult,
     DocumentProcessingService,
@@ -45,7 +51,13 @@ from app.services.analytics_service import (
     AnalyticsSnapshotRunSummary,
     AnalyticsService,
 )
-from app.repositories.lead_outbox_repository import OUTBOX_RECOVERY_BATCH_SIZE
+from app.services.notification_service import (
+    DeliveryAttemptResult,
+    DeliveryOutcomeStatus,
+    DeliveryRecoverySummary,
+    NotificationService,
+    notification_service,
+)
 from app.repositories.message_repository import (
     WHATSAPP_OUTBOUND_PENDING_STALE_SECONDS,
     WHATSAPP_OUTBOUND_RECOVERY_BATCH_SIZE,
@@ -165,6 +177,11 @@ async def process_knowledge_file(
             logger.warning(
                 f"ARQ task: file {file_id} failed permanently: {result.error_message}. Not retrying."
             )
+            if result.notification_outbox_ids:
+                await notification_service.enqueue_delivery_jobs(
+                    result.notification_outbox_ids,
+                    arq_pool=ctx.get("redis"),
+                )
             return {
                 "status": "failed_permanent",
                 "file_id": str(file_id),
@@ -185,6 +202,36 @@ async def process_knowledge_file(
                     f"ARQ task: file {file_id} exhausted maximum retry attempts ({MAX_JOB_TRIES}). "
                     f"Last error: {result.error_message}."
                 )
+                if result.business_id is not None:
+                    try:
+                        async with session_factory() as db:
+                            exhausted_outbox_ids = await notification_service.record_event_in_tx(
+                                db,
+                                business_id=result.business_id,
+                                event_type=NotificationEventType.KNOWLEDGE_FILE_FAILED.value,
+                                severity="error",
+                                title="Knowledge Document Processing Failed",
+                                message=(
+                                    "Knowledge document processing failed after repeated attempts. "
+                                    f"{result.error_message or 'Please re-upload the document.'}"
+                                ),
+                                idempotency_key=f"kb_file_failed_exhausted:{file_id}",
+                                link_url="/knowledge",
+                                resource_type="knowledge_file",
+                                resource_id=str(file_id),
+                            )
+                            await db.commit()
+                        if exhausted_outbox_ids:
+                            await notification_service.enqueue_delivery_jobs(
+                                exhausted_outbox_ids,
+                                arq_pool=ctx.get("redis"),
+                            )
+                    except Exception as notify_exc:
+                        logger.warning(
+                            "Failed recording exhausted KB failure notification file_id=%s (%s)",
+                            file_id,
+                            type(notify_exc).__name__,
+                        )
                 return {
                     "status": "failed_transient_max_retries",
                     "file_id": str(file_id),
@@ -648,5 +695,91 @@ async def generate_daily_analytics_snapshots(
         return {
             "status": "error",
             "error": "Daily analytics snapshot generation failed.",
+        }
+
+
+async def deliver_notification_outbox_event(
+    ctx: Dict[str, Any],
+    outbox_id: Union[str, uuid.UUID],
+) -> Dict[str, Any]:
+    """ARQ task delivering a single generic notification outbox item (Email/SMS)."""
+    session_factory = ctx.get("session_factory") or async_session_factory
+    email_provider = ctx.get("email_provider")
+    sms_provider = ctx.get("sms_provider")
+
+    service = NotificationService(
+        session_factory=session_factory,
+        email_provider=email_provider,
+        sms_provider=sms_provider,
+    )
+    try:
+        result: DeliveryAttemptResult = await service.deliver_outbox_event(outbox_id)
+        if (
+            result.status == DeliveryOutcomeStatus.FAILED_TRANSIENT
+            and result.retry_scheduled
+        ):
+            defer_seconds = compute_outbox_backoff_seconds(max(1, result.attempts))
+            if result.next_retry_at is not None:
+                delta = int((result.next_retry_at - datetime.now(timezone.utc)).total_seconds())
+                if delta > 0:
+                    defer_seconds = delta
+            raise Retry(defer=defer_seconds)
+
+        return {
+            "status": result.status.value,
+            "outbox_id": str(result.outbox_id) if result.outbox_id else str(outbox_id),
+            "business_id": str(result.business_id) if result.business_id else None,
+            "channel": result.channel,
+            "attempts": result.attempts,
+            "retry_scheduled": result.retry_scheduled,
+            "error": result.error_message,
+        }
+    except Retry:
+        raise
+    except Exception as exc:
+        logger.exception(
+            f"Unexpected error in ARQ task deliver_notification_outbox_event for outbox_id={outbox_id}: "
+            f"{type(exc).__name__}"
+        )
+        return {
+            "status": "error",
+            "outbox_id": str(outbox_id),
+            "error": "Unexpected notification delivery failure.",
+        }
+
+
+async def recover_pending_notification_deliveries(
+    ctx: Dict[str, Any],
+) -> Dict[str, Any]:
+    """Scheduled ARQ recovery sweep processing due/stale generic notification outbox entries."""
+    session_factory = ctx.get("session_factory") or async_session_factory
+    email_provider = ctx.get("email_provider")
+    sms_provider = ctx.get("sms_provider")
+    batch_size = int(ctx.get("notification_batch_size", OUTBOX_RECOVERY_BATCH_SIZE))
+
+    service = NotificationService(
+        session_factory=session_factory,
+        email_provider=email_provider,
+        sms_provider=sms_provider,
+    )
+    try:
+        summary: DeliveryRecoverySummary = await service.recover_pending_deliveries(
+            batch_size=batch_size,
+        )
+        return {
+            "status": "completed",
+            "claimed": summary.claimed,
+            "sent": summary.sent,
+            "skipped": summary.skipped,
+            "retried": summary.retried,
+            "permanently_failed": summary.permanently_failed,
+        }
+    except Exception as exc:
+        logger.exception(
+            f"Unexpected error in ARQ task recover_pending_notification_deliveries: {type(exc).__name__}"
+        )
+        return {
+            "status": "error",
+            "error": "Notification delivery recovery sweep failed.",
         }
 

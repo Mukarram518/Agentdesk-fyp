@@ -107,6 +107,7 @@ export function hasActiveConversationFilters(filters: ConversationFilters): bool
     filters.channel ||
       filters.language ||
       filters.status ||
+      (filters.q && filters.q.trim()) ||
       filters.date_from ||
       filters.date_to
   );

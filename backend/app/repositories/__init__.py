@@ -39,6 +39,12 @@ from app.repositories.analytics_repository import (
     analytics_repository,
     AnalyticsRepository,
 )
+from app.repositories.notification_repository import (
+    notification_delivery_outbox_repository,
+    NotificationDeliveryOutboxRepository,
+    notification_repository,
+    NotificationRepository,
+)
 
 __all__ = [
     "user_repository",
@@ -65,5 +71,9 @@ __all__ = [
     "WebhookEventRepository",
     "analytics_repository",
     "AnalyticsRepository",
+    "notification_repository",
+    "NotificationRepository",
+    "notification_delivery_outbox_repository",
+    "NotificationDeliveryOutboxRepository",
 ]
 

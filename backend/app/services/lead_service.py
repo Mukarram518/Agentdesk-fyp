@@ -19,6 +19,7 @@ from app.models.lead import (
     VALID_LEAD_SOURCE_CHANNELS,
     VALID_LEAD_STATUSES,
 )
+from app.models.notification import NotificationEventType
 from app.orchestrator.schemas import AgentConfig as OrchestratorAgentConfig
 from app.repositories.conversation_repository import (
     ConversationRepository,
@@ -46,6 +47,7 @@ from app.services.agent_config_service import (
     AgentConfigService,
     agent_config_service as default_agent_config_service,
 )
+from app.services.notification_service import notification_service
 from app.services.lead_scoring import (
     LeadQualificationInput,
     LeadQualificationResult,
@@ -475,6 +477,24 @@ class LeadService:
                 business_id=business_id,
             )
             outbox_event_id = outbox_event.id
+            hot_lead_outbox_ids: List[uuid.UUID] = []
+            if qualification.score == LeadScore.HOT and _is_real_async_session(db):
+                lead_label = lead.name or lead.contact or "New Customer"
+                hot_lead_outbox_ids = await notification_service.record_event_in_tx(
+                    db,
+                    business_id=business_id,
+                    event_type=NotificationEventType.HOT_LEAD.value,
+                    severity="warning",
+                    title="New Hot Lead Captured",
+                    message=(
+                        f"{lead_label} showed high buying intent via {raw_channel.replace('_', ' ')}."
+                    ),
+                    idempotency_key=f"hot_lead:{lead.id}",
+                    link_url="/leads",
+                    resource_type="lead",
+                    resource_id=str(lead.id),
+                    include_email=False,
+                )
             lead = await self._commit_short_transaction(db, lead)
         except DuplicateLeadError:
             await self._rollback_on_error(db)
@@ -512,6 +532,11 @@ class LeadService:
             business_id=business_id,
             arq_pool=arq_pool,
         )
+        if hot_lead_outbox_ids:
+            await notification_service.enqueue_delivery_jobs(
+                hot_lead_outbox_ids,
+                arq_pool=arq_pool or self.arq_pool,
+            )
         return LeadOperationResult(
             lead=lead,
             created=True,
@@ -535,6 +560,7 @@ class LeadService:
         status: Optional[str] = None,
         context_text: Optional[str] = None,
         agent_config: Optional[OrchestratorAgentConfig] = None,
+        arq_pool: Optional[Any] = None,
         _reused_from_create: bool = False,
     ) -> LeadOperationResult:
         """Updates an existing tenant-scoped lead, merges buying signals, and recalculates score.
@@ -599,6 +625,8 @@ class LeadService:
             raise LeadNotFoundError(
                 "No existing lead found for this business and conversation."
             )
+
+        prev_score = existing.score
 
         clean_name = _normalize_optional_text(name)
         clean_contact = _normalize_optional_text(contact)
@@ -666,6 +694,7 @@ class LeadService:
         if next_status is not None:
             update_kwargs["status"] = next_status
 
+        hot_lead_outbox_ids: List[uuid.UUID] = []
         try:
             updated = await self.lead_repo.update_lead(
                 db,
@@ -675,10 +704,35 @@ class LeadService:
             )
             if updated is None:
                 raise LeadNotFoundError("Target lead was not found during update.")
+            if (
+                prev_score != LeadScore.HOT.value
+                and qualification.score == LeadScore.HOT
+                and _is_real_async_session(db)
+            ):
+                lead_label = updated.name or updated.contact or "Lead"
+                hot_lead_outbox_ids = await notification_service.record_event_in_tx(
+                    db,
+                    business_id=business_id,
+                    event_type=NotificationEventType.HOT_LEAD.value,
+                    severity="warning",
+                    title="Lead Escalated to Hot",
+                    message=f"{lead_label} is now qualified as a hot lead.",
+                    idempotency_key=f"hot_lead:{updated.id}",
+                    link_url="/leads",
+                    resource_type="lead",
+                    resource_id=str(updated.id),
+                    include_email=False,
+                )
             updated = await self._commit_short_transaction(db, updated)
         except Exception:
             await self._rollback_on_error(db)
             raise
+
+        if hot_lead_outbox_ids:
+            await notification_service.enqueue_delivery_jobs(
+                hot_lead_outbox_ids,
+                arq_pool=arq_pool or self.arq_pool,
+            )
 
         logger.info(
             f"Lead updated: lead_id={updated.id} business_id={business_id} "

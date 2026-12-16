@@ -1,5 +1,6 @@
 """User database repository."""
 
+from datetime import datetime
 import uuid
 from typing import Optional
 from sqlalchemy import select
@@ -52,6 +53,57 @@ class UserRepository:
         db.add(user)
         await db.flush()
         return user
+
+    async def set_verification_challenge(
+        self,
+        db: AsyncSession,
+        user: User,
+        *,
+        code_hash: str,
+        expires_at: datetime,
+        sent_at: datetime,
+    ) -> None:
+        """Stores a fresh hashed email verification code and resets failed attempts."""
+        user.email_verification_code_hash = code_hash
+        user.email_verification_expires_at = expires_at
+        user.email_verification_attempts = 0
+        user.email_verification_sent_at = sent_at
+        await db.flush()
+
+    async def record_failed_verification_attempt(
+        self,
+        db: AsyncSession,
+        user: User,
+        *,
+        max_attempts: int,
+    ) -> int:
+        """Increments failed attempts and invalidates the active code when exhausted."""
+        next_attempts = int(user.email_verification_attempts or 0) + 1
+        user.email_verification_attempts = next_attempts
+        if next_attempts >= max_attempts:
+            user.email_verification_code_hash = None
+            user.email_verification_expires_at = None
+        await db.flush()
+        return next_attempts
+
+    async def mark_email_verified(self, db: AsyncSession, user: User) -> None:
+        """Marks user email verified and clears any active verification challenge."""
+        user.is_verified = True
+        user.email_verification_code_hash = None
+        user.email_verification_expires_at = None
+        user.email_verification_attempts = 0
+        await db.flush()
+
+    async def update_password_hash(
+        self,
+        db: AsyncSession,
+        user: User,
+        *,
+        password_hash: str,
+    ) -> None:
+        """Updates a user's stored password hash."""
+        user.password_hash = password_hash
+        await db.flush()
 
 
 user_repository = UserRepository()

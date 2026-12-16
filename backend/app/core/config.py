@@ -161,6 +161,13 @@ class Settings(BaseSettings):
     SESSION_COOKIE_SAMESITE: str = "lax"
     SESSION_COOKIE_HTTPONLY: bool = True
 
+    # Signup Email Verification & Password Reset
+    EMAIL_VERIFICATION_EXPIRE_SECONDS: int = Field(default=600, gt=0)
+    EMAIL_VERIFICATION_MAX_ATTEMPTS: int = Field(default=5, gt=0)
+    EMAIL_VERIFICATION_RESEND_COOLDOWN_SECONDS: int = Field(default=60, ge=0)
+    PASSWORD_RESET_EXPIRE_SECONDS: int = Field(default=900, gt=0)
+    FORGOT_PASSWORD_MIN_RESPONSE_SECONDS: float = Field(default=0.10, ge=0.0, le=1.0)
+
     # Global Request Body Size Limits (Phase 16 Stage 1 + Stage 3)
     MAX_JSON_REQUEST_BODY_BYTES: int = Field(default=1_048_576, gt=0)
     MAX_CHAT_REQUEST_BODY_BYTES: int = Field(default=16_384, gt=0)
@@ -183,6 +190,13 @@ class Settings(BaseSettings):
     AUTH_RATE_LIMIT_LOGIN: int = 10  # Max login attempts per minute per IP
     AUTH_RATE_LIMIT_LOGIN_ACCOUNT: int = Field(default=10, gt=0)
     AUTH_RATE_LIMIT_REGISTER: int = 5  # Max registration attempts per minute per IP
+    AUTH_RATE_LIMIT_VERIFY_EMAIL_IP: int = Field(default=20, gt=0)
+    AUTH_RATE_LIMIT_VERIFY_EMAIL_ACCOUNT: int = Field(default=10, gt=0)
+    AUTH_RATE_LIMIT_RESEND_VERIFICATION_IP: int = Field(default=10, gt=0)
+    AUTH_RATE_LIMIT_RESEND_VERIFICATION_ACCOUNT: int = Field(default=5, gt=0)
+    AUTH_RATE_LIMIT_FORGOT_PASSWORD_IP: int = Field(default=10, gt=0)
+    AUTH_RATE_LIMIT_FORGOT_PASSWORD_ACCOUNT: int = Field(default=5, gt=0)
+    AUTH_RATE_LIMIT_RESET_PASSWORD_IP: int = Field(default=10, gt=0)
     AUTH_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
     AUTH_RATE_LIMIT_OAUTH_IP: int = Field(default=30, gt=0)
     WIDGET_SESSION_RATE_LIMIT_IP: int = Field(default=10, gt=0)
@@ -241,6 +255,12 @@ class Settings(BaseSettings):
     BUSINESS_CREATE_RATE_LIMIT_USER: int = Field(default=10, gt=0)
     BUSINESS_MUTATION_RATE_LIMIT_USER: int = Field(default=30, gt=0)
     BUSINESS_MUTATION_RATE_LIMIT_BUSINESS: int = Field(default=60, gt=0)
+    NOTIFICATION_READ_RATE_LIMIT_USER: int = Field(default=120, gt=0)
+    NOTIFICATION_READ_RATE_LIMIT_BUSINESS: int = Field(default=240, gt=0)
+    NOTIFICATION_MUTATION_RATE_LIMIT_USER: int = Field(default=60, gt=0)
+    NOTIFICATION_MUTATION_RATE_LIMIT_BUSINESS: int = Field(default=120, gt=0)
+    SEARCH_RATE_LIMIT_USER: int = Field(default=60, gt=0)
+    SEARCH_RATE_LIMIT_BUSINESS: int = Field(default=120, gt=0)
     GENERAL_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, gt=0)
     TRUSTED_PROXY_IPS: Union[List[str], str] = []  # Explicit proxy IPs/CIDRs allowed to supply X-Forwarded-For
 
@@ -284,8 +304,8 @@ class Settings(BaseSettings):
     MAX_TOOL_ITERATIONS: int = 3
     MAX_TOTAL_TOOL_CALLS: int = 5
 
-    # Email Notification Provider Settings (Phase 8.4)
-    EMAIL_PROVIDER: str = "mock"
+    # Email Notification & Auth Verification Provider Settings
+    EMAIL_PROVIDER: str = "console"
     EMAIL_FROM: Union[str, None] = None
     EMAIL_SMTP_HOST: Union[str, None] = None
     EMAIL_SMTP_PORT: int = 587
@@ -294,6 +314,13 @@ class Settings(BaseSettings):
     EMAIL_SMTP_USE_TLS: bool = True
     EMAIL_SMTP_USE_SSL: bool = False
     EMAIL_TIMEOUT_SECONDS: float = 15.0
+
+    # Optional SMS Notification Provider Settings (Phase 17 Stage 2)
+    SMS_PROVIDER: str = "console"
+    TWILIO_ACCOUNT_SID: Union[SecretStr, None] = None
+    TWILIO_AUTH_TOKEN: Union[SecretStr, None] = None
+    TWILIO_FROM_NUMBER: Union[str, None] = None
+    SMS_TIMEOUT_SECONDS: float = Field(default=10.0, gt=0.0, le=60.0)
 
     # Integration Secret Encryption & Google Calendar Configuration (Phase 10 Step 1)
     ENCRYPTION_KEY: Union[SecretStr, None] = None
@@ -464,6 +491,8 @@ class Settings(BaseSettings):
         "WIDGET_TOKEN_SECRET",
         "GOOGLE_CLIENT_SECRET",
         "GROQ_API_KEY",
+        "TWILIO_ACCOUNT_SID",
+        "TWILIO_AUTH_TOKEN",
         mode="before",
     )
     @classmethod
@@ -477,6 +506,16 @@ class Settings(BaseSettings):
         if not cleaned:
             return None
         return v if isinstance(v, SecretStr) else SecretStr(cleaned)
+
+    @field_validator("SMS_PROVIDER", mode="before")
+    @classmethod
+    def validate_sms_provider(cls, v: str) -> str:
+        if not isinstance(v, str) or not v.strip():
+            raise ValueError("SMS_PROVIDER must be 'mock', 'console', or 'twilio'")
+        normalized = v.strip().lower()
+        if normalized not in ("mock", "console", "twilio"):
+            raise ValueError("SMS_PROVIDER must be 'mock', 'console', or 'twilio'")
+        return normalized
 
     @field_validator("ELEVENLABS_DEFAULT_VOICE_ID", mode="before")
     @classmethod
@@ -592,6 +631,16 @@ class Settings(BaseSettings):
             ):
                 violations.append(
                     "GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required when CALENDAR_PROVIDER=google in production."
+                )
+
+        if (self.SMS_PROVIDER or "").strip().lower() == "twilio":
+            if (
+                not unwrap_secret(self.TWILIO_ACCOUNT_SID)
+                or not unwrap_secret(self.TWILIO_AUTH_TOKEN)
+                or not (self.TWILIO_FROM_NUMBER or "").strip()
+            ):
+                violations.append(
+                    "TWILIO_ACCOUNT_SID, TWILIO_AUTH_TOKEN, and TWILIO_FROM_NUMBER are required when SMS_PROVIDER=twilio in production."
                 )
 
         if violations:

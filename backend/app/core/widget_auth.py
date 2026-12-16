@@ -66,6 +66,10 @@ class WidgetTokenPayload(BaseModel):
     jti: str = Field(..., description="Unique cryptographic nonce/identifier for the token.")
     token_type: str = Field(default="widget", description="Token scope identifier.")
     is_preview: bool = Field(default=False, description="Whether token was issued for dashboard preview.")
+    is_hosted_link: bool = Field(
+        default=False,
+        description="Whether token was issued for AgentDesk's first-party hosted chat link (/chat/{id}).",
+    )
     origin: Optional[str] = Field(
         default=None,
         description="Normalized RFC 6454 origin bound to public widget tokens.",
@@ -129,6 +133,7 @@ def generate_widget_token(
     token_version: Optional[int] = None,
     user_id: Optional[uuid.UUID] = None,
     visitor_session_id: Optional[str] = None,
+    is_hosted_link: bool = False,
 ) -> str:
     """Generates a cryptographically signed HMAC-SHA256 JWT widget token.
 
@@ -162,6 +167,12 @@ def generate_widget_token(
         raise WidgetTokenError(
             f"Invalid 'is_preview' value: expected boolean, got {type(is_preview).__name__}."
         )
+    if type(is_hosted_link) is not bool:
+        raise WidgetTokenError(
+            f"Invalid 'is_hosted_link' value: expected boolean, got {type(is_hosted_link).__name__}."
+        )
+    if is_preview and is_hosted_link:
+        raise WidgetTokenError("Preview tokens cannot set 'is_hosted_link'.")
 
     normalized_origin: Optional[str] = None
     validated_user_id: Optional[uuid.UUID] = None
@@ -233,6 +244,8 @@ def generate_widget_token(
         payload["origin"] = normalized_origin
         payload["token_version"] = token_version
         payload["sid"] = effective_visitor_sid
+        if is_hosted_link:
+            payload["is_hosted_link"] = True
 
     header_bytes = json.dumps(header, separators=(",", ":"), sort_keys=True).encode("utf-8")
     payload_bytes = json.dumps(payload, separators=(",", ":"), sort_keys=True).encode("utf-8")
@@ -400,6 +413,19 @@ def verify_widget_token(
     else:
         is_preview = False
 
+    raw_is_hosted_link = payload.get("is_hosted_link")
+    if raw_is_hosted_link is not None:
+        if type(raw_is_hosted_link) is not bool:
+            raise WidgetTokenError(
+                f"Invalid 'is_hosted_link' claim: expected boolean, got {type(raw_is_hosted_link).__name__}."
+            )
+        is_hosted_link = raw_is_hosted_link
+    else:
+        is_hosted_link = False
+
+    if is_preview and is_hosted_link:
+        raise WidgetTokenError("Preview tokens cannot include 'is_hosted_link'.")
+
     # 9. Validate mode-specific claims for public vs preview tokens
     verified_origin: Optional[str] = None
     verified_token_version: Optional[int] = None
@@ -470,6 +496,7 @@ def verify_widget_token(
         jti=jti.strip(),
         token_type="widget",
         is_preview=is_preview,
+        is_hosted_link=is_hosted_link,
         origin=verified_origin,
         token_version=verified_token_version,
         user_id=verified_user_id,

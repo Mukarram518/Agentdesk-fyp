@@ -24,6 +24,7 @@ from app.core.database import async_session_factory
 from app.core.logging import logger
 from app.models.knowledge import ACTIVE_EMBEDDING_MODEL, EMBEDDING_VECTOR_DIMENSION
 from app.models.knowledge_file import KnowledgeFile, KnowledgeFileStatus
+from app.models.notification import NotificationEventType
 from app.providers.embeddings import (
     EmbeddingProvider,
     PREFIX_PASSAGE,
@@ -54,6 +55,7 @@ from app.services.document_extractor import (
     UnsupportedDocumentTypeError,
     extract_document_text,
 )
+from app.services.notification_service import notification_service
 
 
 class ProcessingResultStatus(str, enum.Enum):
@@ -76,6 +78,7 @@ class DocumentProcessingResult:
     chunks_created: int = 0
     error_message: Optional[str] = None
     is_retryable: bool = False
+    notification_outbox_ids: Tuple[uuid.UUID, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -390,10 +393,33 @@ class DocumentProcessingService:
                 )
 
                 # 3. Mark file FAILED with sanitized message and clear processing_token
+                attempt_stamp = (
+                    kfile.processing_started_at.isoformat()
+                    if getattr(kfile, "processing_started_at", None) is not None
+                    else "initial"
+                )
                 kfile.processing_status = KnowledgeFileStatus.FAILED.value
                 kfile.processing_token = None
                 kfile.error_message = sanitized_msg
                 kfile.updated_at = func.now()
+
+                notif_outbox_ids: Tuple[uuid.UUID, ...] = ()
+                if not is_retryable:
+                    recorded_ids = await notification_service.record_event_in_tx(
+                        session,
+                        business_id=claim_data.business_id,
+                        event_type=NotificationEventType.KNOWLEDGE_FILE_FAILED.value,
+                        severity="error",
+                        title="Knowledge Document Processing Failed",
+                        message=(
+                            f"Failed to process '{claim_data.filename}'. {sanitized_msg}"
+                        ),
+                        idempotency_key=f"kb_file_failed:{claim_data.file_id}:{attempt_stamp}",
+                        link_url="/knowledge",
+                        resource_type="knowledge_file",
+                        resource_id=str(claim_data.file_id),
+                    )
+                    notif_outbox_ids = tuple(recorded_ids)
 
                 await session.commit()
 
@@ -407,6 +433,7 @@ class DocumentProcessingService:
                     business_id=claim_data.business_id,
                     error_message=sanitized_msg,
                     is_retryable=is_retryable,
+                    notification_outbox_ids=notif_outbox_ids,
                 )
             except Exception as fail_exc:
                 await session.rollback()

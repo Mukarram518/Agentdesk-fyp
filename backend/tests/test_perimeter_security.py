@@ -20,6 +20,7 @@ from app.core.logging import (
 from app.main import app
 from app.providers.llm.groq_provider import GroqProvider
 from app.services.auth_service import auth_service
+from tests.conftest import verify_test_user_email
 
 VALID_TEST_FERNET_KEY = base64.urlsafe_b64encode(b"k" * 32).decode("ascii")
 VALID_SIGNING_SECRET = "prod-signing-secret-0123456789abcdef-long"
@@ -201,6 +202,7 @@ async def test_csrf_protection_for_cookie_mutations_and_exemptions(async_client:
         json={"email": email, "password": password, "full_name": "CSRF User"},
     )
     assert reg.status_code == 201
+    await verify_test_user_email(email)
     login = await async_client.post(
         "/api/v1/auth/login",
         json={"email": email, "password": password},

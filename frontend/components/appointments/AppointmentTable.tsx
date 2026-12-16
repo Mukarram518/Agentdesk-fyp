@@ -209,12 +209,12 @@ export function AppointmentTable({
         <table className="w-full text-left border-collapse">
           <thead>
             <tr className="bg-warm-ivory border-b border-border-main text-[11px] font-semibold uppercase tracking-wider text-secondary-text">
-              <th className="py-3 px-4">Customer</th>
-              <th className="py-3 px-4">Contact</th>
-              <th className="py-3 px-4">Scheduled ({businessTimezone})</th>
-              <th className="py-3 px-4">Service</th>
-              <th className="py-3 px-4">Status</th>
-              <th className="py-3 px-4 text-right">Actions</th>
+              <th scope="col" className="py-3 px-4">Customer</th>
+              <th scope="col" className="py-3 px-4">Contact</th>
+              <th scope="col" className="py-3 px-4">Scheduled ({businessTimezone})</th>
+              <th scope="col" className="py-3 px-4">Service</th>
+              <th scope="col" className="py-3 px-4">Status</th>
+              <th scope="col" className="py-3 px-4 text-right">Actions</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-border-soft text-xs">

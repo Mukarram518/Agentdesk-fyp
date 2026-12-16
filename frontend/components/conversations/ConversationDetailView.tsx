@@ -198,6 +198,18 @@ export function ConversationDetailView({
               </dd>
             </div>
           )}
+          {(conversation.customer_name || conversation.customer_contact) && (
+            <div>
+              <dt className="text-[11px] font-medium text-secondary-text">
+                Customer
+              </dt>
+              <dd dir="auto" className="mt-0.5 text-main-text font-medium">
+                {[conversation.customer_name, conversation.customer_contact]
+                  .filter(Boolean)
+                  .join(" • ") || "—"}
+              </dd>
+            </div>
+          )}
           <div>
             <dt className="text-[11px] font-medium text-secondary-text">
               Last Updated
@@ -222,6 +234,106 @@ export function ConversationDetailView({
           </div>
         )}
       </Card>
+
+      {/* Linked Customer Lead & Appointments (Phase 17 Stage 3) */}
+      {(conversation.linked_lead ||
+        (conversation.linked_appointments &&
+          conversation.linked_appointments.length > 0)) && (
+        <Card
+          className="p-5 sm:p-6 space-y-4"
+          data-testid="conversation-linked-context"
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 border-b border-border-soft pb-3">
+            <div>
+              <h2 className="text-sm font-semibold text-main-text">
+                Linked Customer Details
+              </h2>
+              <p className="text-xs text-secondary-text">
+                Lead and appointment records connected to this conversation.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {conversation.linked_lead && (
+              <div className="p-4 rounded-xl border border-border-main bg-warm-ivory/40 space-y-2">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <span className="text-xs font-semibold text-main-text">
+                    Captured Lead
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant="cherry" className="text-[10px]">
+                      {conversation.linked_lead.score.toUpperCase()}
+                    </Badge>
+                    <Badge variant="outline" className="text-[10px]">
+                      {conversation.linked_lead.status}
+                    </Badge>
+                  </div>
+                </div>
+                <p dir="auto" className="text-xs font-medium text-main-text">
+                  {conversation.linked_lead.name || "Unnamed customer"}
+                  {conversation.linked_lead.contact
+                    ? ` • ${conversation.linked_lead.contact}`
+                    : ""}
+                </p>
+                {conversation.linked_lead.need && (
+                  <p dir="auto" className="text-xs text-secondary-text leading-relaxed">
+                    {conversation.linked_lead.need}
+                  </p>
+                )}
+                <Link
+                  href="/leads"
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-cherry hover:underline pt-1"
+                >
+                  <span>Open Lead Inbox</span>
+                  <ArrowRightIcon className="w-3 h-3" />
+                </Link>
+              </div>
+            )}
+
+            {conversation.linked_appointments &&
+              conversation.linked_appointments.length > 0 && (
+                <div className="p-4 rounded-xl border border-border-main bg-warm-ivory/40 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-main-text">
+                      Linked Appointments (
+                      {conversation.linked_appointments.length})
+                    </span>
+                    <Link
+                      href="/appointments"
+                      className="inline-flex items-center gap-1 text-[11px] font-medium text-cherry hover:underline"
+                    >
+                      <span>View Schedule</span>
+                      <ArrowRightIcon className="w-3 h-3" />
+                    </Link>
+                  </div>
+                  <div className="space-y-2">
+                    {conversation.linked_appointments.map((appt) => (
+                      <div
+                        key={appt.id}
+                        className="p-2.5 rounded-lg bg-white border border-border-soft flex items-center justify-between gap-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <p className="font-medium text-main-text truncate">
+                            <span dir="auto">{appt.service || "Appointment"}</span> —{" "}
+                            <span dir="auto">{appt.customer_name}</span>
+                          </p>
+                          <p className="text-[11px] text-secondary-text">
+                            {formatConversationDateTime(appt.scheduled_at)} (
+                            {appt.duration_minutes}m)
+                          </p>
+                        </div>
+                        <Badge variant="outline" className="text-[10px] shrink-0">
+                          {appt.status}
+                        </Badge>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+          </div>
+        </Card>
+      )}
 
       {/* Chronological Messages / Transcript */}
       <Card

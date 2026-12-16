@@ -6,7 +6,7 @@ from typing import Optional
 from sqlalchemy import select, update
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
-from app.models.session import UserSession
+from app.models.session import SESSION_SCOPE_FULL, UserSession
 
 
 class SessionRepository:
@@ -20,6 +20,7 @@ class SessionRepository:
         expires_at: datetime,
         ip_address: Optional[str] = None,
         user_agent: Optional[str] = None,
+        session_scope: str = SESSION_SCOPE_FULL,
     ) -> UserSession:
         """Persists a new server-side session."""
         session = UserSession(
@@ -29,6 +30,7 @@ class SessionRepository:
             ip_address=ip_address,
             user_agent=user_agent[:500] if user_agent else None,
             is_revoked=False,
+            session_scope=session_scope,
         )
         db.add(session)
         await db.flush()

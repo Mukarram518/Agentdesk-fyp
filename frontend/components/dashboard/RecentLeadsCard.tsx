@@ -4,7 +4,7 @@ import React from "react";
 import Link from "next/link";
 import { Card, CardHeader, CardTitle } from "@/components/ui/Card";
 import { Badge } from "@/components/ui/Badge";
-import { Button } from "@/components/ui/Button";
+import { getButtonClasses } from "@/components/ui/Button";
 import { EmptyState } from "@/components/ui/EmptyState";
 import { LeadsIcon } from "@/components/ui/icons";
 import {
@@ -108,15 +108,17 @@ export function RecentLeadsCard({
           </div>
 
           <div className="flex items-center justify-between gap-2 pt-2 border-t border-border-soft">
-            <Link href="/agents">
-              <Button type="button" variant="outline" size="sm">
-                Lead Agent
-              </Button>
+            <Link
+              href="/agents"
+              className={getButtonClasses({ variant: "outline", size: "sm" })}
+            >
+              Lead Agent
             </Link>
-            <Link href="/leads">
-              <Button type="button" variant="primary" size="sm">
-                View Leads
-              </Button>
+            <Link
+              href="/leads"
+              className={getButtonClasses({ variant: "primary", size: "sm" })}
+            >
+              View Leads
             </Link>
           </div>
         </div>
@@ -128,10 +130,11 @@ export function RecentLeadsCard({
             description="When AI agents qualify interested customers and capture contact details, leads will appear here automatically."
           />
           <div className="mt-3 flex justify-center">
-            <Link href="/leads">
-              <Button type="button" variant="outline" size="sm">
-                Open Leads Inbox →
-              </Button>
+            <Link
+              href="/leads"
+              className={getButtonClasses({ variant: "outline", size: "sm" })}
+            >
+              Open Leads Inbox →
             </Link>
           </div>
         </div>

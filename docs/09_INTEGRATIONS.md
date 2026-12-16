@@ -4171,6 +4171,18 @@ The AgentDesk core architecture remains stable.
 
 
 
+---
+
+## Phase 17 Stage 2 — SMS Notification Provider Abstraction
+
+Optional owner SMS alerts sit behind `app.providers.sms.SMSProvider` (`SMS_PROVIDER` setting):
+
+- **`console` (default in development):** Logs masked phone delivery notices without storing credentials or sending external SMS.
+- **`mock` (default in testing):** Deterministic in-memory provider (`MockSMSProvider`) for automated testing without paid credentials.
+- **`twilio` (optional):** Async `httpx` client (`TwilioSMSProvider`) using server-side `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, and `TWILIO_FROM_NUMBER` environment secrets (`SecretStr`), never exposed to the frontend. SMS delivery remains disabled by default unless the business owner opts in and configures a validated Pakistani mobile number (`+923XXXXXXXXX`).
+
+---
+
 \*\*This document is the approved external integration baseline for AgentDesk.\*\*
 
 

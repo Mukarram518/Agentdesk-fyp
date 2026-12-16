@@ -228,13 +228,11 @@ describe("Business Slug Validation", () => {
     assert.strictEqual(res.error, "Business slug cannot exceed 100 characters.");
   });
 
-  test("rejects uppercase letters", () => {
+  test("normalizes uppercase letters to lowercase", () => {
     const res = validateBusinessSlug("Acme-Dental");
-    assert.strictEqual(res.isValid, false);
-    assert.strictEqual(
-      res.error,
-      "Business slug must contain only lowercase alphanumeric characters and hyphens."
-    );
+    assert.strictEqual(res.isValid, true);
+    assert.strictEqual(res.error, null);
+    assert.strictEqual(res.cleaned, "acme-dental");
   });
 
   test("rejects underscores", () => {

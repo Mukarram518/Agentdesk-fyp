@@ -33,6 +33,7 @@ export interface NormalizedConversationFilters {
   channel: ConversationChannel | null;
   language: ConversationLanguage | null;
   status: ConversationStatus | null;
+  q: string | null;
   date_from: string | null;
   date_to: string | null;
   sort: ConversationSortField;
@@ -46,6 +47,7 @@ export const DEFAULT_CONVERSATION_FILTERS: Readonly<NormalizedConversationFilter
     channel: null,
     language: null,
     status: null,
+    q: null,
     date_from: null,
     date_to: null,
     sort: "started_at",
@@ -87,10 +89,13 @@ export const INITIAL_CONVERSATION_STATE: ConversationState = Object.freeze({
 export function normalizeConversationFilters(
   filters?: ConversationFilters
 ): NormalizedConversationFilters {
+  const cleanQ =
+    filters?.q && typeof filters.q === "string" ? filters.q.trim() || null : null;
   return {
     channel: filters?.channel ?? null,
     language: filters?.language ?? null,
     status: filters?.status ?? null,
+    q: cleanQ,
     date_from: filters?.date_from ?? null,
     date_to: filters?.date_to ?? null,
     sort: filters?.sort ?? "started_at",
@@ -112,6 +117,7 @@ export function toApiConversationFilters(
   if (filters.channel) result.channel = filters.channel;
   if (filters.language) result.language = filters.language;
   if (filters.status) result.status = filters.status;
+  if (filters.q) result.q = filters.q;
   if (filters.date_from) result.date_from = filters.date_from;
   if (filters.date_to) result.date_to = filters.date_to;
   return result;
@@ -127,6 +133,7 @@ export function buildConversationListQueryKey(
     normalized.channel,
     normalized.language,
     normalized.status,
+    normalized.q,
     normalized.date_from,
     normalized.date_to,
     normalized.sort,

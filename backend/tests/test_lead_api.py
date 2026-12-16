@@ -31,6 +31,7 @@ from app.models import Business, BusinessMember, Lead, User
 from app.models.business_member import MemberRole
 from app.repositories.lead_repository import lead_repository
 from app.services.lead_service import LEAD_CSV_HEADERS, lead_service
+from tests.conftest import verify_test_user_email
 
 settings = get_settings()
 
@@ -49,6 +50,7 @@ async def _register_and_login(
     )
     assert reg_res.status_code == 201, reg_res.text
     user_data = reg_res.json()["user"]
+    await verify_test_user_email(email)
 
     login_res = await async_client.post(
         "/api/v1/auth/login",

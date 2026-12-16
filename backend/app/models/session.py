@@ -3,7 +3,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import Optional, TYPE_CHECKING
-from sqlalchemy import String, Boolean, DateTime, ForeignKey, func
+from sqlalchemy import Boolean, CheckConstraint, DateTime, ForeignKey, String, func, text
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -11,6 +11,11 @@ from app.models import Base
 
 if TYPE_CHECKING:
     from app.models.user import User
+
+
+SESSION_SCOPE_FULL = "full"
+SESSION_SCOPE_VERIFICATION = "verification"
+VALID_SESSION_SCOPES = (SESSION_SCOPE_FULL, SESSION_SCOPE_VERIFICATION)
 
 
 class UserSession(Base):
@@ -23,6 +28,12 @@ class UserSession(Base):
     """
 
     __tablename__ = "user_sessions"
+    __table_args__ = (
+        CheckConstraint(
+            "session_scope IN ('full', 'verification')",
+            name="ck_user_sessions_session_scope",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -62,6 +73,12 @@ class UserSession(Base):
         nullable=False,
         index=True,
     )
+    session_scope: Mapped[str] = mapped_column(
+        String(32),
+        default=SESSION_SCOPE_FULL,
+        server_default=text("'full'"),
+        nullable=False,
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -88,6 +105,11 @@ class UserSession(Base):
         if exp.tzinfo is None:
             exp = exp.replace(tzinfo=timezone.utc)
         return exp <= now
+
+    @property
+    def is_full_session(self) -> bool:
+        """Returns True if this session grants normal workspace access."""
+        return self.session_scope == SESSION_SCOPE_FULL
 
     @property
     def is_valid(self) -> bool:

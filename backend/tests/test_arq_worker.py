@@ -15,8 +15,8 @@ Verifies:
 12. WorkerSettings registration, concurrency, and timeout defaults.
 """
 
-from typing import Dict, Any, List, Optional
-from unittest.mock import AsyncMock, patch
+from typing import Dict, Any, Optional
+from unittest.mock import patch
 import uuid
 
 from arq.worker import Retry, create_worker
@@ -28,7 +28,6 @@ from app.models.business import Business
 from app.models.knowledge_file import KnowledgeFile, KnowledgeFileStatus
 from app.providers.embeddings.mock import MockEmbeddingProvider
 from app.providers.storage.base import StorageProvider
-from app.repositories.knowledge_repository import knowledge_repository
 from app.services.document_processing_service import (
     DocumentProcessingResult,
     DocumentProcessingService,
@@ -36,12 +35,13 @@ from app.services.document_processing_service import (
 )
 from app.worker.settings import WorkerSettings, shutdown, startup
 from app.worker.tasks import (
-    BASE_BACKOFF_SECONDS,
     MAX_JOB_TRIES,
+    deliver_notification_outbox_event,
     notify_owner_new_lead,
     process_knowledge_file,
     process_whatsapp_inbound_event,
     recover_pending_lead_notifications,
+    recover_pending_notification_deliveries,
     recover_pending_whatsapp_inbound_events,
     recover_pending_whatsapp_outbound_messages,
     send_whatsapp_outbound_message,
@@ -354,6 +354,7 @@ def test_workersettings_configuration_and_instantiation():
     assert WorkerSettings.functions == [
         process_knowledge_file,
         notify_owner_new_lead,
+        deliver_notification_outbox_event,
         process_whatsapp_inbound_event,
         send_whatsapp_outbound_message,
     ]
@@ -370,12 +371,15 @@ def test_workersettings_configuration_and_instantiation():
     assert worker.functions["process_knowledge_file"].coroutine == process_knowledge_file
     assert "notify_owner_new_lead" in worker.functions
     assert worker.functions["notify_owner_new_lead"].coroutine == notify_owner_new_lead
+    assert "deliver_notification_outbox_event" in worker.functions
+    assert worker.functions["deliver_notification_outbox_event"].coroutine == deliver_notification_outbox_event
     assert "process_whatsapp_inbound_event" in worker.functions
     assert worker.functions["process_whatsapp_inbound_event"].coroutine == process_whatsapp_inbound_event
     assert "send_whatsapp_outbound_message" in worker.functions
     assert worker.functions["send_whatsapp_outbound_message"].coroutine == send_whatsapp_outbound_message
     cron_coroutines = [job.coroutine for job in WorkerSettings.cron_jobs]
     assert recover_pending_lead_notifications in cron_coroutines
+    assert recover_pending_notification_deliveries in cron_coroutines
     assert recover_pending_whatsapp_inbound_events in cron_coroutines
     assert recover_pending_whatsapp_outbound_messages in cron_coroutines
     assert len(WorkerSettings.cron_jobs) >= 1

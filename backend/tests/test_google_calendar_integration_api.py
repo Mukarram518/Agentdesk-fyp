@@ -34,6 +34,7 @@ from app.services.google_calendar_service import (
     _state_redis_key,
     google_calendar_service,
 )
+from tests.conftest import verify_test_user_email
 
 settings = get_settings()
 
@@ -52,6 +53,7 @@ async def _register_and_login(async_client: AsyncClient, *, name: str = "Calenda
     )
     assert reg_res.status_code == 201, reg_res.text
     user_data = reg_res.json()["user"]
+    await verify_test_user_email(email)
 
     login_res = await async_client.post(
         "/api/v1/auth/login",

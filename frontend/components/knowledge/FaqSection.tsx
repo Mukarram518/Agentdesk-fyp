@@ -16,6 +16,7 @@ import {
 } from "@/components/ui/icons";
 import { useKnowledgeContext } from "@/lib/knowledge/knowledge-context";
 import { detectTextDirection } from "@/lib/chat/text-direction";
+import { validateKnowledgeTags } from "@/lib/validation/validators";
 import type { FAQResponse, KnowledgeLanguage } from "@/types/knowledge";
 
 export function FaqSection() {
@@ -80,29 +81,31 @@ export function FaqSection() {
     setValidationError(null);
 
     const trimmedAnswer = formAnswer.trim();
+    const trimmedQuestion = formQuestion.trim();
     if (!trimmedAnswer) {
       setValidationError("Answer is required.");
       return;
     }
-    if (formQuestion.length > 500) {
-      setValidationError("Question cannot exceed 500 characters.");
+    if (trimmedQuestion.length > 1000) {
+      setValidationError("Question cannot exceed 1000 characters.");
       return;
     }
-    if (trimmedAnswer.length > 2000) {
-      setValidationError("Answer cannot exceed 2000 characters.");
+    if (trimmedAnswer.length > 10000) {
+      setValidationError("Answer cannot exceed 10000 characters.");
       return;
     }
 
-    const tagsArray = formTags
-      .split(",")
-      .map((t) => t.trim())
-      .filter((t) => t.length > 0);
+    const tagsResult = validateKnowledgeTags(formTags);
+    if (!tagsResult.isValid) {
+      setValidationError(tagsResult.error || "Invalid FAQ tags.");
+      return;
+    }
 
     const payload = {
-      question: formQuestion.trim() || null,
+      question: trimmedQuestion || null,
       answer: trimmedAnswer,
       language: formLanguage,
-      tags: tagsArray,
+      tags: tagsResult.tags,
     };
 
     try {
@@ -344,7 +347,7 @@ export function FaqSection() {
                   onChange={(e) => setFormQuestion(e.target.value)}
                   placeholder="e.g. What are your delivery hours? / آپ کے ڈیلیوری کے اوقات کیا ہیں؟"
                   dir={detectTextDirection(formQuestion)}
-                  maxLength={500}
+                  maxLength={1000}
                   className="w-full px-3 py-2 text-xs rounded-lg border border-border-main focus:outline-none focus:ring-2 focus:ring-cherry/30 bg-warm-ivory/30"
                 />
               </div>
@@ -364,11 +367,11 @@ export function FaqSection() {
                   onChange={(e) => setFormAnswer(e.target.value)}
                   placeholder="Detailed business information provided to customers during inquiries..."
                   dir={detectTextDirection(formAnswer)}
-                  maxLength={2000}
+                  maxLength={10000}
                   className="w-full px-3 py-2 text-xs rounded-lg border border-border-main focus:outline-none focus:ring-2 focus:ring-cherry/30 bg-warm-ivory/30 leading-relaxed"
                 />
                 <span className="text-[10px] text-secondary-text mt-1 block text-right">
-                  {formAnswer.length} / 2000 characters
+                  {formAnswer.length} / 10000 characters
                 </span>
               </div>
 
@@ -460,12 +463,15 @@ export function FaqSection() {
                   Delete FAQ
                 </h3>
                 <p className="text-xs text-secondary-text mt-0.5">
-                  This FAQ will be removed from your knowledge base and vector index.
+                  This FAQ will be removed from your assistant knowledge base.
                 </p>
               </div>
             </div>
 
-            <div className="p-3 rounded-lg bg-warm-ivory/60 border border-border-soft text-xs text-secondary-text italic max-h-24 overflow-y-auto">
+            <div
+              dir="auto"
+              className="p-3 rounded-lg bg-warm-ivory/60 border border-border-soft text-xs text-secondary-text italic max-h-24 overflow-y-auto"
+            >
               &quot;{deletingFaq.question || deletingFaq.answer.slice(0, 100)}...&quot;
             </div>
 

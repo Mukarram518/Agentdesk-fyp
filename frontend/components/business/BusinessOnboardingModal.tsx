@@ -141,7 +141,7 @@ export function BusinessOnboardingModal({
       if (isApiClientError(err)) {
         if (err.statusCode === 409) {
           setSubmitError(
-            "A business with this name or slug already exists. Please choose a different name or slug."
+            "A business with this name or web handle already exists. Please choose a different name or handle."
           );
         } else if (err.statusCode === 422) {
           setSubmitError(
@@ -181,7 +181,7 @@ export function BusinessOnboardingModal({
           type="button"
           onClick={handleClose}
           disabled={isSubmitting}
-          className="absolute top-5 right-5 p-1.5 rounded-lg text-secondary-text hover:text-main-text hover:bg-cherry-soft transition disabled:opacity-50 disabled:cursor-not-allowed"
+          className="absolute top-5 right-5 p-1.5 rounded-lg text-secondary-text hover:text-main-text hover:bg-cherry-soft transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40 disabled:opacity-50 disabled:cursor-not-allowed"
           aria-label="Close dialog"
         >
           <CloseIcon className="w-5 h-5" />
@@ -272,7 +272,7 @@ export function BusinessOnboardingModal({
               htmlFor="business-slug-input"
               className="block text-xs font-semibold text-main-text uppercase tracking-wider mb-1.5"
             >
-              Custom Slug{" "}
+              Business Web Handle{" "}
               <span className="text-muted-text font-normal normal-case">
                 (optional)
               </span>
@@ -281,7 +281,7 @@ export function BusinessOnboardingModal({
               id="business-slug-hint"
               className="text-[11px] text-secondary-text mb-2 leading-normal"
             >
-              Leave empty to automatically generate from your business name, or specify a custom URL-friendly identifier.
+              Leave blank to auto-create from your business name, or enter a short handle using lowercase letters, numbers, and hyphens.
             </p>
             <input
               id="business-slug-input"
@@ -311,7 +311,7 @@ export function BusinessOnboardingModal({
             {/* Suggested slug preview when no custom slug is entered */}
             {!slugError && suggestedSlug && !customSlug && (
               <div className="mt-2 flex items-center gap-1.5 text-[11px] text-secondary-text">
-                <span className="text-muted-text">Suggested identifier:</span>
+                <span className="text-muted-text">Auto-created handle:</span>
                 <span className="font-mono text-cherry font-medium bg-cherry-soft px-1.5 py-0.5 rounded border border-border-soft">
                   {suggestedSlug}
                 </span>

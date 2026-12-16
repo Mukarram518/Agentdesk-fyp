@@ -105,7 +105,7 @@ export function LeadFiltersBar({
   return (
     <Card className="p-4 sm:p-5">
       <form onSubmit={handleSubmit} aria-label="Filter and sort leads" className="space-y-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
           <div>
             <label
               htmlFor="lead-filter-status"

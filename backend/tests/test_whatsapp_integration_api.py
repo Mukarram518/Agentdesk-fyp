@@ -38,6 +38,7 @@ from app.repositories import (
     whatsapp_integration_repository,
 )
 from app.services.whatsapp_integration_service import whatsapp_integration_service
+from tests.conftest import verify_test_user_email
 
 settings = get_settings()
 
@@ -59,6 +60,7 @@ async def _create_user_and_token(
     )
     assert reg.status_code == 201, reg.text
     user_id = uuid.UUID(reg.json()["user"]["id"])
+    await verify_test_user_email(email)
 
     login = await async_client.post(
         "/api/v1/auth/login",

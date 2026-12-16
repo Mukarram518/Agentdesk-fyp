@@ -1,18 +1,23 @@
 """Pydantic schemas for tenant-scoped appointments and availability (Phase 9)."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from enum import Enum
 from typing import List, Optional
 import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.validators import (
+    MAX_APPOINTMENT_DURATION_MINUTES,
+    normalize_filter_datetime,
+    normalize_pakistani_phone_or_raise,
+    validate_and_normalize_email,
+)
 from app.models.appointment import AppointmentStatus, VALID_APPOINTMENT_STATUSES
 from app.schemas.lead import SortOrder, VALID_SORT_ORDERS
 from app.services.lead_scoring import (
     _has_meaningful_text,
     _sanitize_preserving_unicode,
-    validate_contact,
 )
 
 
@@ -49,10 +54,7 @@ def _validate_optional_phone(value: object) -> Optional[str]:
     cleaned = _sanitize_preserving_unicode(value, field_name="customer_phone", max_length=64)
     if cleaned is None:
         return None
-    result = validate_contact(cleaned)
-    if not result.is_valid or result.contact_type != "phone" or not result.normalized_contact:
-        raise ValueError(result.reason or "customer_phone must be a valid phone number.")
-    return result.normalized_contact
+    return normalize_pakistani_phone_or_raise(cleaned, field_name="customer_phone")
 
 
 def _validate_optional_email(value: object) -> Optional[str]:
@@ -63,10 +65,10 @@ def _validate_optional_email(value: object) -> Optional[str]:
     cleaned = _sanitize_preserving_unicode(value, field_name="customer_email", max_length=255)
     if cleaned is None:
         return None
-    result = validate_contact(cleaned)
-    if not result.is_valid or result.contact_type != "email" or not result.normalized_contact:
+    result = validate_and_normalize_email(cleaned, field_name="customer_email")
+    if not result.is_valid or not result.normalized_email:
         raise ValueError(result.reason or "customer_email must be a valid email address.")
-    return result.normalized_contact
+    return result.normalized_email
 
 
 def _validate_optional_service(value: object) -> Optional[str]:
@@ -90,11 +92,7 @@ def _ensure_aware_datetime(value: datetime, *, field_name: str) -> datetime:
 
 
 def _normalize_filter_datetime(value: Optional[datetime]) -> Optional[datetime]:
-    if value is None:
-        return None
-    if value.tzinfo is None or value.utcoffset() is None:
-        return value.replace(tzinfo=timezone.utc)
-    return value
+    return normalize_filter_datetime(value)
 
 
 class AppointmentCreate(BaseModel):
@@ -127,7 +125,8 @@ class AppointmentCreate(BaseModel):
     duration_minutes: Optional[int] = Field(
         default=None,
         gt=0,
-        description="Optional positive appointment duration in minutes (defaults to business configuration).",
+        le=MAX_APPOINTMENT_DURATION_MINUTES,
+        description="Optional positive appointment duration in minutes (1-1440; defaults to business configuration).",
     )
     service: Optional[str] = Field(
         default=None,
@@ -218,7 +217,8 @@ class AppointmentUpdate(BaseModel):
     duration_minutes: Optional[int] = Field(
         default=None,
         gt=0,
-        description="Updated positive appointment duration in minutes.",
+        le=MAX_APPOINTMENT_DURATION_MINUTES,
+        description="Updated positive appointment duration in minutes (1-1440).",
     )
     service: Optional[str] = Field(
         default=None,

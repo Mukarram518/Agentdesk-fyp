@@ -5,11 +5,17 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/lib/auth/AuthContext";
 import { isApiClientError, apiClient } from "@/lib/api/client";
+import { validateAndNormalizeEmail } from "@/lib/validation/validators";
 import { Button } from "@/components/ui/Button";
 
 export default function LoginPage() {
   const router = useRouter();
-  const { login, isAuthenticated, isLoading: authLoading } = useAuth();
+  const {
+    login,
+    isAuthenticated,
+    requiresVerification,
+    isLoading: authLoading,
+  } = useAuth();
 
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -17,20 +23,24 @@ export default function LoginPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
-  // Redirect to dashboard if already authenticated
+  // Redirect to dashboard if authenticated, or verification screen if pending verification
   useEffect(() => {
-    if (!authLoading && isAuthenticated) {
-      router.replace("/");
+    if (!authLoading) {
+      if (isAuthenticated) {
+        router.replace("/");
+      } else if (requiresVerification) {
+        router.replace("/verify-email");
+      }
     }
-  }, [authLoading, isAuthenticated, router]);
+  }, [authLoading, isAuthenticated, requiresVerification, router]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
 
-    const trimmedEmail = email.trim();
-    if (!trimmedEmail) {
-      setErrorMessage("Please enter your email address.");
+    const emailCheck = validateAndNormalizeEmail(email, "Email address");
+    if (!emailCheck.isValid || !emailCheck.normalized) {
+      setErrorMessage(emailCheck.error || "Please enter your email address.");
       return;
     }
     if (!password) {
@@ -40,8 +50,12 @@ export default function LoginPage() {
 
     setIsSubmitting(true);
     try {
-      await login({ email: trimmedEmail, password });
-      router.replace("/");
+      const res = await login({ email: emailCheck.normalized, password });
+      if (res.requires_verification || !res.user.verified) {
+        router.replace("/verify-email");
+      } else {
+        router.replace("/");
+      }
     } catch (err: unknown) {
       if (isApiClientError(err)) {
         if (err.statusCode === 401) {
@@ -72,17 +86,20 @@ export default function LoginPage() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col justify-center py-12 sm:px-6 lg:px-8 bg-warm-ivory">
+    <main className="min-h-screen flex flex-col justify-center py-12 sm:px-6 lg:px-8 bg-warm-ivory">
       {/* Brand Header */}
       <div className="sm:mx-auto sm:w-full sm:max-w-md text-center">
-        <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-cherry text-white font-bold text-xl shadow-md shadow-cherry/20 mb-4">
+        <div
+          aria-hidden="true"
+          className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-cherry text-white font-bold text-xl shadow-md shadow-cherry/20 mb-4"
+        >
           A
         </div>
-        <h2 className="text-2xl sm:text-3xl font-bold tracking-tight text-main-text">
+        <h1 className="text-2xl sm:text-3xl font-bold tracking-tight text-main-text">
           Sign in to AgentDesk
-        </h2>
+        </h1>
         <p className="mt-2 text-xs sm:text-sm text-secondary-text max-w">
-          Manage your AI customer agents, leads, and appointments
+          Manage your AI assistants, customer leads, and appointments
         </p>
       </div>
 
@@ -95,6 +112,7 @@ export default function LoginPage() {
               className="mb-6 p-3.5 rounded-lg bg-status-error/10 border border-status-error/20 text-status-error text-xs flex items-start gap-2.5"
             >
               <svg
+                aria-hidden="true"
                 className="w-4 h-4 shrink-0 mt-0.5"
                 fill="none"
                 viewBox="0 0 24 24"
@@ -118,7 +136,7 @@ export default function LoginPage() {
                 htmlFor="email"
                 className="block text-xs font-semibold text-main-text uppercase tracking-wider mb-1.5"
               >
-                Email Address
+                Email Address <span className="text-cherry">*</span>
               </label>
               <input
                 id="email"
@@ -128,20 +146,31 @@ export default function LoginPage() {
                 required
                 disabled={isSubmitting}
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => {
+                  setEmail(e.target.value);
+                  if (errorMessage) setErrorMessage(null);
+                }}
                 placeholder="name@business.com"
-                className="w-full px-3.5 py-2 rounded-lg bg-warm-ivory border border-border-main text-sm text-main-text placeholder:text-muted-text focus:outline-none focus:border-cherry focus:ring-1 focus:ring-cherry transition disabled:opacity-50"
+                className="w-full px-3.5 py-2 rounded-lg bg-warm-ivory border border-border-main text-sm text-main-text placeholder:text-muted-text focus:outline-none focus:border-cherry focus:ring-2 focus:ring-cherry/25 transition disabled:opacity-50"
               />
             </div>
 
             {/* Password Field */}
             <div>
-              <label
-                htmlFor="password"
-                className="block text-xs font-semibold text-main-text uppercase tracking-wider mb-1.5"
-              >
-                Password
-              </label>
+              <div className="flex items-center justify-between mb-1.5">
+                <label
+                  htmlFor="password"
+                  className="block text-xs font-semibold text-main-text uppercase tracking-wider"
+                >
+                  Password <span className="text-cherry">*</span>
+                </label>
+                <Link
+                  href="/forgot-password"
+                  className="text-xs font-medium text-cherry hover:text-cherry-hover transition underline-offset-2 hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40"
+                >
+                  Forgot password?
+                </Link>
+              </div>
               <div className="relative">
                 <input
                   id="password"
@@ -151,14 +180,17 @@ export default function LoginPage() {
                   required
                   disabled={isSubmitting}
                   value={password}
-                  onChange={(e) => setPassword(e.target.value)}
+                  onChange={(e) => {
+                    setPassword(e.target.value);
+                    if (errorMessage) setErrorMessage(null);
+                  }}
                   placeholder="••••••••"
-                  className="w-full pl-3.5 pr-10 py-2 rounded-lg bg-warm-ivory border border-border-main text-sm text-main-text placeholder:text-muted-text focus:outline-none focus:border-cherry focus:ring-1 focus:ring-cherry transition disabled:opacity-50"
+                  className="w-full pl-3.5 pr-12 py-2 rounded-lg bg-warm-ivory border border-border-main text-sm text-main-text placeholder:text-muted-text focus:outline-none focus:border-cherry focus:ring-2 focus:ring-cherry/25 transition disabled:opacity-50"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-muted-text hover:text-main-text text-xs transition"
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 px-1.5 py-0.5 rounded text-secondary-text hover:text-main-text text-xs font-medium transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40"
                   aria-label={showPassword ? "Hide password" : "Show password"}
                 >
                   {showPassword ? "Hide" : "Show"}
@@ -197,13 +229,14 @@ export default function LoginPage() {
           </div>
 
           {/* Google Sign In Button */}
-          <button
+          <Button
             type="button"
+            variant="outline"
             onClick={handleGoogleLogin}
             disabled={isSubmitting}
-            className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2 border border-border-main rounded-lg bg-white text-xs font-semibold text-main-text hover:bg-cherry-soft hover:border-cherry/40 transition shadow-2xs disabled:opacity-50"
+            className="w-full gap-2.5 py-2.5 text-sm font-semibold bg-white shadow-2xs"
           >
-            <svg className="w-4 h-4" viewBox="0 0 24 24">
+            <svg aria-hidden="true" className="w-4 h-4" viewBox="0 0 24 24">
               <path
                 fill="#4285F4"
                 d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
@@ -222,20 +255,20 @@ export default function LoginPage() {
               />
             </svg>
             <span>Sign in with Google</span>
-          </button>
+          </Button>
 
           {/* Registration Link */}
           <div className="mt-6 text-center text-xs text-secondary-text">
             Don&apos;t have an account?{" "}
             <Link
               href="/register"
-              className="font-semibold text-cherry hover:text-cherry-hover transition underline-offset-2 hover:underline"
+              className="font-semibold text-cherry hover:text-cherry-hover transition underline-offset-2 hover:underline rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40"
             >
               Create account
             </Link>
           </div>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

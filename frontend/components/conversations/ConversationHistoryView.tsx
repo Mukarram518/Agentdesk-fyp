@@ -143,12 +143,12 @@ export function ConversationHistoryView({
           <div className="h-24 rounded-xl bg-white border border-border-main" />
           <div className="h-24 rounded-xl bg-white border border-border-main" />
         </div>
-      ) : conversations.length === 0 ? (
+      ) : !error && conversations.length === 0 ? (
         filtersAreActive ? (
           <EmptyState
             icon={<ConversationsIcon className="w-6 h-6 text-cherry" />}
             title="No matching conversations"
-            description="No conversations matched the selected channel, language, status, or date filters."
+            description="No conversations matched your search term or selected channel, language, status, or date filters."
             actionText="Reset Filters"
             onAction={handleResetFilters}
           />

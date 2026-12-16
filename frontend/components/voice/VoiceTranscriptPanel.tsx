@@ -10,6 +10,25 @@ export interface VoiceTranscriptPanelProps {
   interimTranscript: string | null;
 }
 
+function formatVoiceAgentLabel(agent: string): string {
+  switch (agent.toLowerCase()) {
+    case "chat":
+    case "chat_agent":
+      return "Web Chat";
+    case "lead":
+    case "lead_agent":
+      return "Lead Assistant";
+    case "booking":
+    case "booking_agent":
+      return "Booking Assistant";
+    case "voice":
+    case "voice_agent":
+      return "Voice Assistant";
+    default:
+      return agent;
+  }
+}
+
 export function VoiceTranscriptPanel({
   transcripts,
   interimTranscript,
@@ -26,7 +45,7 @@ export function VoiceTranscriptPanel({
           </p>
         </div>
         <Badge variant="outline" className="text-[10px]">
-          {transcripts.length} {transcripts.length === 1 ? "turn" : "turns"}
+          {transcripts.length} {transcripts.length === 1 ? "message" : "messages"}
         </Badge>
       </div>
 
@@ -63,7 +82,7 @@ export function VoiceTranscriptPanel({
                     <span className="uppercase">{item.language}</span>
                     {item.agent && (
                       <Badge variant="outline" className="text-[9px] px-1.5 py-0">
-                        {item.agent}
+                        {formatVoiceAgentLabel(item.agent)}
                       </Badge>
                     )}
                     {item.isGreeting && (

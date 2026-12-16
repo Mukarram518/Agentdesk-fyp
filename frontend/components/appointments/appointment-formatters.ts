@@ -14,6 +14,7 @@ import {
   type WeekdayKey,
 } from "@/types/appointments";
 import type { SortOrder } from "@/types/leads";
+import { validateAppointmentDuration } from "@/lib/validation/validators";
 
 export interface AppointmentBadgeMeta {
   label: string;
@@ -399,11 +400,9 @@ export function validateBookingSettingsDraft(draft: {
     return "Please select or enter a valid canonical IANA timezone (e.g. Asia/Karachi).";
   }
 
-  if (
-    !Number.isInteger(draft.defaultDurationMinutes) ||
-    draft.defaultDurationMinutes <= 0
-  ) {
-    return "Default appointment duration must be a positive whole number of minutes.";
+  const durationError = validateAppointmentDuration(draft.defaultDurationMinutes);
+  if (durationError) {
+    return "Default appointment duration must be a whole number between 1 and 1440 minutes.";
   }
 
   for (const day of WEEKDAY_KEYS) {

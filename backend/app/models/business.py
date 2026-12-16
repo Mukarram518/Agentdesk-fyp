@@ -10,6 +10,10 @@ from sqlalchemy.dialects.postgresql import UUID, JSONB
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.models import Base
+from app.models.notification import (
+    DEFAULT_NOTIFICATION_EVENT_PREFS_SERVER_DEFAULT_SQL,
+    default_notification_event_preferences,
+)
 
 if TYPE_CHECKING:
     from app.models.business_member import BusinessMember
@@ -212,6 +216,61 @@ class Business(Base):
         Text,
         nullable=True,
         default=None,
+    )
+    notification_email: Mapped[Optional[str]] = mapped_column(
+        String(255),
+        nullable=True,
+        default=None,
+    )
+    notification_email_verified: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False,
+    )
+    notification_email_verified_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+    )
+    notification_email_verification_token_hash: Mapped[Optional[str]] = mapped_column(
+        String(64),
+        nullable=True,
+        default=None,
+    )
+    notification_email_verification_expires_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+        default=None,
+    )
+    notification_in_app_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=text("true"),
+        nullable=False,
+    )
+    notification_email_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        default=True,
+        server_default=text("true"),
+        nullable=False,
+    )
+    notification_sms_enabled: Mapped[bool] = mapped_column(
+        Boolean,
+        default=False,
+        server_default=text("false"),
+        nullable=False,
+    )
+    notification_sms_phone: Mapped[Optional[str]] = mapped_column(
+        String(20),
+        nullable=True,
+        default=None,
+    )
+    notification_event_preferences: Mapped[Dict[str, bool]] = mapped_column(
+        JSONB,
+        default=default_notification_event_preferences,
+        server_default=text(DEFAULT_NOTIFICATION_EVENT_PREFS_SERVER_DEFAULT_SQL),
+        nullable=False,
     )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),

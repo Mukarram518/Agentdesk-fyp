@@ -25,6 +25,17 @@ import { SearchSection } from "@/components/knowledge/SearchSection";
 
 type KnowledgeTab = "faqs" | "documents" | "search";
 
+function readInitialKnowledgeTab(): KnowledgeTab {
+  if (typeof window === "undefined") {
+    return "faqs";
+  }
+  const param = new URLSearchParams(window.location.search).get("tab");
+  if (param === "documents" || param === "search") {
+    return param;
+  }
+  return "faqs";
+}
+
 export function KnowledgeContentView() {
   const { currentBusiness, isLoadingBusiness } = useBusiness();
   const {
@@ -37,7 +48,7 @@ export function KnowledgeContentView() {
     clearSuccessMessage,
   } = useKnowledgeContext();
 
-  const [activeTab, setActiveTab] = useState<KnowledgeTab>("faqs");
+  const [activeTab, setActiveTab] = useState<KnowledgeTab>(readInitialKnowledgeTab);
 
   return (
     <div className="space-y-6">
@@ -49,11 +60,11 @@ export function KnowledgeContentView() {
               <KnowledgeIcon className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-main-text">
+              <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-main-text">
                 Knowledge Base &amp; RAG
-              </h2>
+              </h1>
               <p className="text-xs text-secondary-text mt-0.5">
-                Curate business FAQs, upload documents for AI indexing, and test vector retrieval.
+                Add business FAQs, upload documents for your AI assistants, and preview answers.
               </p>
             </div>
           </div>
@@ -85,7 +96,7 @@ export function KnowledgeContentView() {
           <button
             type="button"
             onClick={clearSuccessMessage}
-            className="p-1 rounded hover:bg-status-success/10 transition"
+            className="p-1 rounded hover:bg-status-success/10 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40"
             aria-label="Dismiss success message"
           >
             <CloseIcon className="w-3.5 h-3.5" />
@@ -106,7 +117,7 @@ export function KnowledgeContentView() {
           <button
             type="button"
             onClick={clearError}
-            className="p-1 rounded hover:bg-status-error/10 transition"
+            className="p-1 rounded hover:bg-status-error/10 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40"
             aria-label="Dismiss error message"
           >
             <CloseIcon className="w-3.5 h-3.5" />
@@ -125,11 +136,17 @@ export function KnowledgeContentView() {
       )}
 
       {/* Section Tabs */}
-      <div className="flex border-b border-border-main gap-2 sm:gap-6 overflow-x-auto">
+      <div
+        role="tablist"
+        aria-label="Knowledge base sections"
+        className="flex border-b border-border-main gap-2 sm:gap-6 overflow-x-auto pt-1"
+      >
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === "faqs"}
           onClick={() => setActiveTab("faqs")}
-          className={`flex items-center gap-2 pb-3 text-xs font-semibold border-b-2 transition whitespace-nowrap ${
+          className={`flex items-center gap-2 pb-3 text-xs font-semibold border-b-2 transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40 rounded-t ${
             activeTab === "faqs"
               ? "border-cherry text-cherry"
               : "border-transparent text-secondary-text hover:text-main-text"
@@ -144,8 +161,10 @@ export function KnowledgeContentView() {
 
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === "documents"}
           onClick={() => setActiveTab("documents")}
-          className={`flex items-center gap-2 pb-3 text-xs font-semibold border-b-2 transition whitespace-nowrap ${
+          className={`flex items-center gap-2 pb-3 text-xs font-semibold border-b-2 transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40 rounded-t ${
             activeTab === "documents"
               ? "border-cherry text-cherry"
               : "border-transparent text-secondary-text hover:text-main-text"
@@ -160,8 +179,10 @@ export function KnowledgeContentView() {
 
         <button
           type="button"
+          role="tab"
+          aria-selected={activeTab === "search"}
           onClick={() => setActiveTab("search")}
-          className={`flex items-center gap-2 pb-3 text-xs font-semibold border-b-2 transition whitespace-nowrap ${
+          className={`flex items-center gap-2 pb-3 text-xs font-semibold border-b-2 transition whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40 rounded-t ${
             activeTab === "search"
               ? "border-cherry text-cherry"
               : "border-transparent text-secondary-text hover:text-main-text"

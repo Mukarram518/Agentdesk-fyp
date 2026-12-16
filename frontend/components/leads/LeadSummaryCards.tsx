@@ -46,7 +46,7 @@ export function LeadSummaryCards({
           </p>
           <p className="text-[11px] text-muted-text mt-1">
             {hasActiveFilters
-              ? "Server total across active filters"
+              ? "Matching current filters"
               : "Total leads recorded for this business"}
           </p>
         </div>

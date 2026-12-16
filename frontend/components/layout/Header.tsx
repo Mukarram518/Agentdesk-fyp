@@ -1,13 +1,15 @@
 "use client";
 
-import React from "react";
+import React, { useEffect, useState } from "react";
+import { useRouter } from "next/navigation";
 import {
   MenuIcon,
   SearchIcon,
-  BellIcon,
   SparklesIcon,
 } from "@/components/ui/icons";
 import { Button } from "@/components/ui/Button";
+import { NotificationBellDrawer } from "@/components/notifications/NotificationBellDrawer";
+import { GlobalSearchModal } from "@/components/search/GlobalSearchModal";
 import { useBusiness } from "@/lib/business/BusinessContext";
 
 interface HeaderProps {
@@ -21,10 +23,26 @@ export function Header({
   activeItemTitle = "Dashboard",
   onConfigureWorkspace,
 }: HeaderProps) {
+  const router = useRouter();
   const { currentBusiness, isLoadingBusiness, businessError } = useBusiness();
+  const [isSearchOpen, setIsSearchOpen] = useState(false);
+
+  useEffect(() => {
+    function handleKeyDown(e: KeyboardEvent) {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setIsSearchOpen((prev) => !prev);
+      }
+    }
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, []);
 
   return (
-    <header className="h-16 px-6 border-b border-border-main bg-white/90 backdrop-blur-md sticky top-0 z-30 flex items-center justify-between gap-4">
+    <>
+      <header className="h-16 px-6 border-b border-border-main bg-white/90 backdrop-blur-md sticky top-0 z-30 flex items-center justify-between gap-4">
       {/* Left: Mobile Menu Toggle & Title */}
       <div className="flex items-center gap-3">
         <button
@@ -65,31 +83,38 @@ export function Header({
         </div>
       </div>
 
-      {/* Middle: Search Bar Placeholder */}
+      {/* Middle: Global Search Trigger */}
       <div className="hidden md:flex items-center flex-1 max-w-md mx-4">
-        <div className="w-full relative">
+        <button
+          id="global-search-trigger"
+          type="button"
+          onClick={() => setIsSearchOpen(true)}
+          aria-label="Open workspace search (Ctrl+K or Command+K)"
+          className="w-full relative flex items-center pl-9 pr-4 py-1.5 rounded-lg bg-warm-ivory border border-border-main text-xs text-muted-text hover:border-cherry/50 focus:outline-none focus:border-cherry transition text-left"
+        >
           <SearchIcon className="w-4 h-4 text-muted-text absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            type="text"
-            readOnly
-            placeholder="Search conversations, leads, or knowledge... (⌘K)"
-            className="w-full pl-9 pr-4 py-1.5 rounded-lg bg-warm-ivory border border-border-main text-xs text-main-text placeholder:text-muted-text focus:outline-none focus:border-cherry cursor-pointer"
-          />
-        </div>
+          <span className="truncate flex-1">
+            Search conversations, leads, appointments, or knowledge...
+          </span>
+          <kbd className="ml-2 px-1.5 py-0.5 text-[10px] font-medium rounded border border-border-main bg-white text-secondary-text">
+            ⌘K
+          </kbd>
+        </button>
       </div>
 
-      {/* Right: Notifications & Quick Actions */}
-      <div className="flex items-center gap-3">
-        {/* Notification Bell */}
+      {/* Right: Search (mobile), Notifications & Quick Actions */}
+      <div className="flex items-center gap-2 sm:gap-3">
         <button
-          id="notifications-btn"
           type="button"
-          className="p-2 rounded-lg text-secondary-text hover:text-main-text hover:bg-cherry-soft transition relative"
-          aria-label="Notifications"
+          onClick={() => setIsSearchOpen(true)}
+          aria-label="Search workspace"
+          className="md:hidden p-2 rounded-lg text-secondary-text hover:text-main-text hover:bg-cherry-soft transition"
         >
-          <BellIcon className="w-4 h-4" />
-          <span className="w-1.5 h-1.5 rounded-full bg-cherry absolute top-2 right-2" />
+          <SearchIcon className="w-4 h-4" />
         </button>
+
+        {/* Notification Bell & Drawer */}
+        <NotificationBellDrawer />
 
         {/* Primary Workspace Action: Only rendered when no workspace is active and no error or loading */}
         {!isLoadingBusiness && !businessError && !currentBusiness && (
@@ -105,5 +130,11 @@ export function Header({
         )}
       </div>
     </header>
+    <GlobalSearchModal
+      isOpen={isSearchOpen}
+      onClose={() => setIsSearchOpen(false)}
+      onNavigate={(href) => router.push(href)}
+    />
+    </>
   );
 }

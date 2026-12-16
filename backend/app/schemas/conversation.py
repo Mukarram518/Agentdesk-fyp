@@ -7,6 +7,11 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.validators import (
+    MAX_SEARCH_QUERY_LENGTH,
+    normalize_filter_datetime,
+    normalize_search_query,
+)
 from app.models.conversation import ConversationChannel, ConversationStatus
 from app.models.message import MessageDeliveryStatus, MessageRole
 from app.orchestrator.schemas import LanguageCode
@@ -53,6 +58,11 @@ class ConversationFilterParams(BaseModel):
     status: Optional[ConversationStatus] = Field(
         default=None,
         description="Filter by conversation status ('active', 'completed', 'abandoned', 'failed').",
+    )
+    q: Optional[str] = Field(
+        default=None,
+        max_length=MAX_SEARCH_QUERY_LENGTH,
+        description="Keyword search across messages, summary, and linked customer/lead/appointment.",
     )
     date_from: Optional[datetime] = Field(
         default=None,
@@ -134,6 +144,18 @@ class ConversationFilterParams(BaseModel):
             )
         return cleaned
 
+    @field_validator("q", mode="before")
+    @classmethod
+    def validate_query(cls, v: object) -> Optional[str]:
+        if v is None:
+            return None
+        return normalize_search_query(
+            v if isinstance(v, str) else None,
+            min_length=1,
+            max_length=MAX_SEARCH_QUERY_LENGTH,
+            allow_empty=True,
+        )
+
     @field_validator("sort", mode="before")
     @classmethod
     def validate_sort(cls, v: object) -> str:
@@ -158,8 +180,12 @@ class ConversationFilterParams(BaseModel):
 
     @model_validator(mode="after")
     def validate_date_range(self) -> "ConversationFilterParams":
-        if self.date_from is not None and self.date_to is not None:
-            if self.date_from > self.date_to:
+        normalized_from = normalize_filter_datetime(self.date_from)
+        normalized_to = normalize_filter_datetime(self.date_to)
+        object.__setattr__(self, "date_from", normalized_from)
+        object.__setattr__(self, "date_to", normalized_to)
+        if normalized_from is not None and normalized_to is not None:
+            if normalized_from > normalized_to:
                 raise ValueError("date_from must be less than or equal to date_to.")
         return self
 
@@ -201,6 +227,32 @@ class ConversationMessageResponse(BaseModel):
     created_at: datetime
 
 
+class ConversationLinkedLead(BaseModel):
+    """Sanitized lead summary linked to a conversation."""
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    id: uuid.UUID
+    name: Optional[str] = None
+    contact: Optional[str] = None
+    need: Optional[str] = None
+    score: str
+    status: str
+
+
+class ConversationLinkedAppointment(BaseModel):
+    """Sanitized appointment summary linked to a conversation."""
+
+    model_config = ConfigDict(from_attributes=True, extra="forbid")
+
+    id: uuid.UUID
+    customer_name: str
+    service: Optional[str] = None
+    scheduled_at: datetime
+    duration_minutes: int
+    status: str
+
+
 class ConversationSummaryItem(BaseModel):
     """Tenant-scoped conversation list item with safe metadata and preview."""
 
@@ -216,6 +268,10 @@ class ConversationSummaryItem(BaseModel):
     outcome: Optional[str] = None
     summary: Optional[str] = None
     external_contact_id: Optional[str] = None
+    customer_name: Optional[str] = None
+    customer_contact: Optional[str] = None
+    linked_lead: Optional[ConversationLinkedLead] = None
+    linked_appointments: List[ConversationLinkedAppointment] = Field(default_factory=list)
     message_count: int = 0
     last_message_preview: Optional[str] = None
     last_message_at: Optional[datetime] = None
@@ -249,6 +305,10 @@ class ConversationDetailResponse(BaseModel):
     outcome: Optional[str] = None
     summary: Optional[str] = None
     external_contact_id: Optional[str] = None
+    customer_name: Optional[str] = None
+    customer_contact: Optional[str] = None
+    linked_lead: Optional[ConversationLinkedLead] = None
+    linked_appointments: List[ConversationLinkedAppointment] = Field(default_factory=list)
     message_count: int = 0
     messages: List[ConversationMessageResponse] = Field(default_factory=list)
     created_at: datetime
@@ -278,6 +338,8 @@ __all__ = [
     "ConversationFilterParams",
     "ConversationMessageFilterParams",
     "ConversationMessageResponse",
+    "ConversationLinkedLead",
+    "ConversationLinkedAppointment",
     "ConversationSummaryItem",
     "ConversationListResponse",
     "ConversationDetailResponse",

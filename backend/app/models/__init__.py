@@ -14,7 +14,13 @@ class Base(DeclarativeBase):
 from app.models.user import User  # noqa: E402
 from app.models.business import Business  # noqa: E402
 from app.models.business_member import BusinessMember, MemberRole  # noqa: E402
-from app.models.session import UserSession  # noqa: E402
+from app.models.session import (  # noqa: E402
+    SESSION_SCOPE_FULL,
+    SESSION_SCOPE_VERIFICATION,
+    VALID_SESSION_SCOPES,
+    UserSession,
+)
+from app.models.password_reset_token import PasswordResetToken  # noqa: E402
 from app.models.knowledge_file import KnowledgeFile, KnowledgeFileStatus  # noqa: E402
 from app.models.knowledge import (  # noqa: E402
     KnowledgeBaseEntry,
@@ -67,6 +73,19 @@ from app.models.webhook_event import (  # noqa: E402
     VALID_WEBHOOK_EVENT_STATUSES,
 )
 from app.models.analytics_snapshot import AnalyticsSnapshot  # noqa: E402
+from app.models.notification import (  # noqa: E402
+    Notification,
+    NotificationChannel,
+    NotificationDeliveryOutbox,
+    NotificationDeliveryStatus,
+    NotificationEventType,
+    NotificationSeverity,
+    VALID_NOTIFICATION_CHANNELS,
+    VALID_NOTIFICATION_DELIVERY_STATUSES,
+    VALID_NOTIFICATION_EVENT_TYPES,
+    VALID_NOTIFICATION_SEVERITIES,
+    default_notification_event_preferences,
+)
 
 __all__ = [
     "Base",
@@ -75,6 +94,10 @@ __all__ = [
     "BusinessMember",
     "MemberRole",
     "UserSession",
+    "SESSION_SCOPE_FULL",
+    "SESSION_SCOPE_VERIFICATION",
+    "VALID_SESSION_SCOPES",
+    "PasswordResetToken",
     "KnowledgeFile",
     "KnowledgeFileStatus",
     "KnowledgeBaseEntry",
@@ -112,4 +135,15 @@ __all__ = [
     "WebhookEventStatus",
     "VALID_WEBHOOK_EVENT_STATUSES",
     "AnalyticsSnapshot",
+    "Notification",
+    "NotificationChannel",
+    "NotificationDeliveryOutbox",
+    "NotificationDeliveryStatus",
+    "NotificationEventType",
+    "NotificationSeverity",
+    "VALID_NOTIFICATION_CHANNELS",
+    "VALID_NOTIFICATION_DELIVERY_STATUSES",
+    "VALID_NOTIFICATION_EVENT_TYPES",
+    "VALID_NOTIFICATION_SEVERITIES",
+    "default_notification_event_preferences",
 ]

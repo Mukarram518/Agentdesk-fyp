@@ -92,7 +92,7 @@ export function validateBusinessSlug(slug?: string | null): ValidationResult {
     };
   }
 
-  const cleaned = slug.trim();
+  const cleaned = slug.trim().toLowerCase();
 
   if (cleaned.length < 2) {
     return {

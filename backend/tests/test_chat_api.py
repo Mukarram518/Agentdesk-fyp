@@ -23,6 +23,7 @@ import asyncio
 from datetime import datetime, timezone
 from typing import Dict
 from unittest.mock import patch
+from tests.conftest import verify_test_user_email
 import uuid
 import pytest
 import pytest_asyncio
@@ -825,6 +826,7 @@ async def test_public_widget_turn_always_anonymous_even_with_session_cookie_and_
         json={"email": email, "password": password, "full_name": "Cookie User"},
     )
     assert reg_res.status_code == 201
+    await verify_test_user_email(email)
     login_res = await async_client.post(
         "/api/v1/auth/login",
         json={"email": email, "password": password},

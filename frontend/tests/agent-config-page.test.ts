@@ -77,7 +77,7 @@ describe("Frontend AgentConfig Page & UI Components (Phase 4E)", () => {
 
       // Voice Simulation Agent
       assert.ok(html.includes("Voice Simulation Agent"));
-      assert.ok(html.includes("Enables simulated voice calling with STT"));
+      assert.ok(html.includes("Enables interactive voice practice sessions in Urdu and English"));
 
       // Active Channel Badges
       assert.ok(html.includes("Active"));
@@ -171,7 +171,7 @@ describe("Frontend AgentConfig Page & UI Components (Phase 4E)", () => {
       assert.ok(html.includes("Voice Simulation Settings"));
       assert.ok(html.includes("voice-eleven-123"));
       assert.ok(html.includes("Voice Enabled"));
-      assert.ok(html.includes("ElevenLabs Integration"));
+      assert.ok(html.includes("Bilingual Voice Support"));
     });
   });
 

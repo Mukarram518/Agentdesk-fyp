@@ -24,6 +24,58 @@ export interface LoginPayload {
 
 export interface AuthResponse {
   user: AuthUser;
+  requires_verification?: boolean;
+  verification_email_sent?: boolean;
+  cooldown_seconds?: number | null;
+  message?: string | null;
+}
+
+export interface VerifyEmailPayload {
+  code: string;
+  email?: string;
+}
+
+export interface VerifyEmailResponse {
+  verified: boolean;
+  message: string;
+  user?: AuthUser | null;
+  requires_login: boolean;
+}
+
+export interface ResendVerificationPayload {
+  email?: string;
+}
+
+export interface ResendVerificationResponse {
+  message: string;
+  cooldown_seconds: number;
+}
+
+export interface ForgotPasswordPayload {
+  email: string;
+}
+
+export interface ForgotPasswordResponse {
+  message: string;
+}
+
+export interface ValidateResetTokenPayload {
+  token: string;
+}
+
+export interface ValidateResetTokenResponse {
+  valid: boolean;
+  message?: string | null;
+}
+
+export interface ResetPasswordPayload {
+  token: string;
+  new_password: string;
+  confirm_password: string;
+}
+
+export interface ResetPasswordResponse {
+  message: string;
 }
 
 export interface LogoutResponse {

@@ -49,6 +49,9 @@ def test_migration_chain_and_head_revision():
         "0016_whatsapp_foundation",
         "0017_whatsapp_delivery_states",
         "0018_analytics_snapshots",
+        "0019_notification_email",
+        "0020_notifications_system",
+        "0021_auth_verify_and_reset",
     )
 
     # Verify revision details and parent lineage

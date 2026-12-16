@@ -36,6 +36,7 @@ from app.core.distributed_lock import (
     LockConnectionError,
 )
 from app.core.logging import logger
+from app.core.validators import validate_and_normalize_email
 from app.models.business import Business
 from app.models.business_member import BusinessMember, MemberRole
 from app.models.lead import Lead
@@ -58,7 +59,6 @@ from app.repositories.lead_outbox_repository import (
     OUTBOX_STALE_LOCK_SECONDS,
     lead_outbox_repository as default_lead_outbox_repository,
 )
-from app.services.lead_scoring import validate_contact
 
 
 class LeadNotificationStatus(str, enum.Enum):
@@ -71,6 +71,8 @@ class LeadNotificationStatus(str, enum.Enum):
     BUSINESS_INACTIVE = "business_inactive"
     OWNER_EMAIL_MISSING = "owner_email_missing"
     OWNER_EMAIL_INVALID = "owner_email_invalid"
+    NOTIFICATION_EMAIL_UNVERIFIED = "notification_email_unverified"
+    EMAIL_DISABLED = "email_disabled"
     FAILED_CONFIG = "failed_config"
     FAILED_TRANSIENT = "failed_transient"
 
@@ -217,23 +219,36 @@ class LeadNotificationService:
         if not bool(business.is_active):
             return None, LeadNotificationStatus.BUSINESS_INACTIVE, business.id, None
 
-        raw_owner_email = await self.resolve_owner_email(db, business_id=business.id)
-        if raw_owner_email is None or not str(raw_owner_email).strip():
-            return None, LeadNotificationStatus.OWNER_EMAIL_MISSING, business.id, None
+        if not bool(getattr(business, "notification_email_enabled", True)):
+            return None, LeadNotificationStatus.EMAIL_DISABLED, business.id, None
 
-        owner_email_check = validate_contact(str(raw_owner_email).strip())
-        if (
-            not owner_email_check.is_valid
-            or owner_email_check.contact_type != "email"
-            or not owner_email_check.normalized_contact
-        ):
+        configured_notification_email = getattr(business, "notification_email", None)
+        if configured_notification_email is not None and str(configured_notification_email).strip():
+            if not bool(getattr(business, "notification_email_verified", False)):
+                return (
+                    None,
+                    LeadNotificationStatus.NOTIFICATION_EMAIL_UNVERIFIED,
+                    business.id,
+                    None,
+                )
+            raw_target_email = str(configured_notification_email).strip()
+        else:
+            raw_target_email = await self.resolve_owner_email(db, business_id=business.id)
+            if raw_target_email is None or not str(raw_target_email).strip():
+                return None, LeadNotificationStatus.OWNER_EMAIL_MISSING, business.id, None
+
+        recipient_check = validate_and_normalize_email(
+            str(raw_target_email).strip(),
+            field_name="Notification recipient email",
+        )
+        if not recipient_check.is_valid or not recipient_check.normalized_email:
             return None, LeadNotificationStatus.OWNER_EMAIL_INVALID, business.id, None
 
         snapshot = _NotificationTargetSnapshot(
             lead_id=lead.id,
             business_id=business.id,
             business_name=business.name,
-            owner_email=owner_email_check.normalized_contact,
+            owner_email=recipient_check.normalized_email,
             customer_name=lead.name,
             customer_contact=lead.contact,
             customer_need=lead.need,
@@ -347,6 +362,8 @@ class LeadNotificationService:
                 LeadNotificationStatus.BUSINESS_INACTIVE: "Business is inactive.",
                 LeadNotificationStatus.OWNER_EMAIL_MISSING: "No active business owner email found.",
                 LeadNotificationStatus.OWNER_EMAIL_INVALID: "Configured business owner email is invalid.",
+                LeadNotificationStatus.NOTIFICATION_EMAIL_UNVERIFIED: "Configured alternative notification email has not been verified yet.",
+                LeadNotificationStatus.EMAIL_DISABLED: "Email notifications are disabled for this business.",
             }
             err_msg = permanent_err_map.get(
                 skip_status or LeadNotificationStatus.NOT_FOUND,

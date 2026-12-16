@@ -4,7 +4,7 @@ from datetime import date, datetime
 from typing import Optional, Tuple
 import uuid
 
-from fastapi import APIRouter, Depends, Query, status, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -208,6 +208,7 @@ async def get_appointment(
     summary="Create an appointment",
 )
 async def create_appointment(
+    request: Request,
     payload: AppointmentCreate,
     business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
     db: AsyncSession = Depends(get_db),
@@ -224,6 +225,7 @@ async def create_appointment(
             db,
             business_id=business.id,
             payload=payload,
+            arq_pool=getattr(request.app.state, "arq_pool", None),
         )
         return AppointmentResponse.model_validate(appointment)
     except HTTPException:
@@ -272,6 +274,7 @@ async def create_appointment(
 )
 async def update_appointment(
     appointment_id: uuid.UUID,
+    request: Request,
     payload: AppointmentUpdate,
     business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
     db: AsyncSession = Depends(get_db),
@@ -289,6 +292,7 @@ async def update_appointment(
             business_id=business.id,
             appointment_id=appointment_id,
             payload=payload,
+            arq_pool=getattr(request.app.state, "arq_pool", None),
         )
         return AppointmentResponse.model_validate(updated)
     except HTTPException:
@@ -338,6 +342,7 @@ async def update_appointment(
 )
 async def cancel_appointment(
     appointment_id: uuid.UUID,
+    request: Request,
     payload: Optional[AppointmentCancelRequest] = None,
     business_and_member: Tuple[Business, BusinessMember] = Depends(require_business_owner),
     db: AsyncSession = Depends(get_db),
@@ -355,6 +360,7 @@ async def cancel_appointment(
             db,
             business_id=business.id,
             appointment_id=appointment_id,
+            arq_pool=getattr(request.app.state, "arq_pool", None),
         )
         return AppointmentResponse.model_validate(cancelled)
     except HTTPException:

@@ -85,7 +85,7 @@ export function AnalyticsView({
             )}
             {coverage && (
               <Badge variant="indigo">
-                {coverage.snapshotted_days} cached / {coverage.live_days} live
+                Updated through {effectiveTo || "today"}
               </Badge>
             )}
           </div>
@@ -145,31 +145,33 @@ export function AnalyticsView({
         </div>
       )}
 
-      {/* Summary Metric Cards */}
-      <AnalyticsSummaryCards
-        totals={data?.summary.totals}
-        isLoading={isLoading}
-      />
+      {/* Summary & Charts (omitted when initial fetch fails with no data) */}
+      {(!error || data) && (
+        <>
+          <AnalyticsSummaryCards
+            totals={data?.summary.totals}
+            isLoading={isLoading}
+          />
 
-      {/* Daily Activity Timeseries SVG Chart */}
-      <DailyActivityChart
-        points={data?.timeseries.points ?? []}
-        timezone={effectiveTimezone}
-        isLoading={isLoading}
-      />
+          <DailyActivityChart
+            points={data?.timeseries.points ?? []}
+            timezone={effectiveTimezone}
+            isLoading={isLoading}
+          />
 
-      {/* Channel Breakdown + Top Customer Intents */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-        <ChannelDistributionCard
-          items={data?.summary.channel_distribution ?? []}
-          isLoading={isLoading}
-        />
-        <TopIntentsCard
-          items={data?.intents.items ?? []}
-          totalClassifiedTurns={data?.intents.total_classified_turns ?? 0}
-          isLoading={isLoading}
-        />
-      </div>
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+            <ChannelDistributionCard
+              items={data?.summary.channel_distribution ?? []}
+              isLoading={isLoading}
+            />
+            <TopIntentsCard
+              items={data?.intents.items ?? []}
+              totalClassifiedTurns={data?.intents.total_classified_turns ?? 0}
+              isLoading={isLoading}
+            />
+          </div>
+        </>
+      )}
     </div>
   );
 }

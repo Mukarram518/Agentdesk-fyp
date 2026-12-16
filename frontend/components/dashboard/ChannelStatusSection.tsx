@@ -84,11 +84,13 @@ export function ChannelStatusSection({
                 Web Chat Widget
               </p>
               <p className="text-[11px] text-secondary-text truncate">
-                {webEnabled
-                  ? `${webCount} chats · ${webOrigins} ${
-                      webOrigins === 1 ? "origin" : "origins"
-                    }`
-                  : "Disabled in AI Agents"}
+                {isLoading && !channels
+                  ? "Checking status..."
+                  : webEnabled
+                    ? `${webCount} chats · ${webOrigins} ${
+                        webOrigins === 1 ? "website" : "websites"
+                      }`
+                    : "Disabled in AI Agents"}
               </p>
             </div>
           </div>
@@ -108,7 +110,7 @@ export function ChannelStatusSection({
             </div>
             <div className="min-w-0">
               <p className="text-xs font-medium text-main-text truncate">
-                WhatsApp Cloud
+                WhatsApp Business
               </p>
               <p className="text-[11px] text-secondary-text truncate">
                 {waConnected

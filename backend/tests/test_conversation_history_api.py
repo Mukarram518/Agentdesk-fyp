@@ -28,6 +28,7 @@ from app.services.conversation_service import (
     ConversationValidationError,
     conversation_service,
 )
+from tests.conftest import verify_test_user_email
 
 
 async def _register_and_login(async_client: AsyncClient, *, name: str) -> Tuple[uuid.UUID, str]:
@@ -39,6 +40,7 @@ async def _register_and_login(async_client: AsyncClient, *, name: str) -> Tuple[
     )
     assert reg.status_code == 201, reg.text
     user_id = uuid.UUID(reg.json()["user"]["id"])
+    await verify_test_user_email(email)
 
     login = await async_client.post(
         "/api/v1/auth/login",

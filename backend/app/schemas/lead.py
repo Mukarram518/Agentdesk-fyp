@@ -7,6 +7,7 @@ import uuid
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.core.validators import normalize_filter_datetime
 from app.models.conversation import ConversationChannel
 from app.models.lead import (
     LeadScore,
@@ -339,8 +340,12 @@ class LeadFilterParams(BaseModel):
 
     @model_validator(mode="after")
     def validate_date_range(self) -> "LeadFilterParams":
-        if self.date_from is not None and self.date_to is not None:
-            if self.date_from > self.date_to:
+        normalized_from = normalize_filter_datetime(self.date_from)
+        normalized_to = normalize_filter_datetime(self.date_to)
+        object.__setattr__(self, "date_from", normalized_from)
+        object.__setattr__(self, "date_to", normalized_to)
+        if normalized_from is not None and normalized_to is not None:
+            if normalized_from > normalized_to:
                 raise ValueError("date_from must be less than or equal to date_to.")
         return self
 

@@ -3,7 +3,7 @@
 import React, { useState } from "react";
 import { Card } from "@/components/ui/Card";
 import { Button } from "@/components/ui/Button";
-import { AlertCircleIcon } from "@/components/ui/icons";
+import { AlertCircleIcon, SearchIcon } from "@/components/ui/icons";
 import {
   CONVERSATION_CHANNELS,
   CONVERSATION_LANGUAGES,
@@ -38,6 +38,7 @@ interface DraftFilterState {
   channel: string;
   language: string;
   status: string;
+  q: string;
   dateFrom: string;
   dateTo: string;
   sort: ConversationSortField;
@@ -50,6 +51,7 @@ function toDraft(filters: ConversationFilters): DraftFilterState {
     channel: filters.channel ?? "",
     language: filters.language ?? "",
     status: filters.status ?? "",
+    q: filters.q ?? "",
     dateFrom: fromIsoToDateInput(filters.date_from),
     dateTo: fromIsoToDateInput(filters.date_to),
     sort: filters.sort ?? "started_at",
@@ -81,10 +83,12 @@ export function ConversationFiltersBar({
       return;
     }
     setDateError(null);
+    const trimmedQuery = draft.q.trim();
     onApply({
       channel: draft.channel ? (draft.channel as ConversationChannel) : null,
       language: draft.language ? (draft.language as ConversationLanguage) : null,
       status: draft.status ? (draft.status as ConversationStatus) : null,
+      q: trimmedQuery ? trimmedQuery : null,
       date_from: toDateRangeIso(draft.dateFrom, "start"),
       date_to: toDateRangeIso(draft.dateTo, "end"),
       sort: draft.sort,
@@ -111,7 +115,30 @@ export function ConversationFiltersBar({
         aria-label="Filter conversations"
         className="space-y-4"
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3">
+        <div className="space-y-1">
+          <label
+            htmlFor="conv-filter-search"
+            className="block text-[11px] font-medium text-secondary-text"
+          >
+            Keyword search
+          </label>
+          <div className="relative">
+            <SearchIcon className="w-3.5 h-3.5 text-muted-text absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              id="conv-filter-search"
+              type="text"
+              maxLength={120}
+              value={draft.q}
+              onChange={(e) =>
+                setDraft((prev) => ({ ...prev, q: e.target.value }))
+              }
+              placeholder="Search messages, customer name, phone, or topic..."
+              className="w-full rounded-lg border border-border-main bg-white pl-9 pr-3 py-1.5 text-xs text-main-text placeholder:text-muted-text focus:outline-none focus:ring-2 focus:ring-cherry/30 focus:border-cherry transition"
+            />
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6 gap-3">
           <div>
             <label
               htmlFor="conv-filter-channel"

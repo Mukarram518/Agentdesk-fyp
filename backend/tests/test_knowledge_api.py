@@ -28,6 +28,7 @@ from app.core.database import async_session_factory
 from app.models.business import Business
 from app.models.business_member import BusinessMember, MemberRole
 from app.models.knowledge import KnowledgeBaseEntry
+from tests.conftest import verify_test_user_email
 
 settings = get_settings()
 
@@ -45,6 +46,7 @@ async def create_authenticated_user(
     )
     assert reg_res.status_code == 201
     user_data = reg_res.json()["user"]
+    await verify_test_user_email(email)
 
     login_res = await async_client.post(
         "/api/v1/auth/login",

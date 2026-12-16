@@ -39,6 +39,7 @@ from app.repositories.lead_repository import lead_repository
 from app.services.analytics_service import AnalyticsValidationError, analytics_service
 from app.worker.settings import WorkerSettings
 from app.worker.tasks import generate_daily_analytics_snapshots
+from tests.conftest import verify_test_user_email
 
 BACKEND_ROOT = Path(__file__).resolve().parents[1]
 
@@ -58,6 +59,7 @@ async def _register_and_login(async_client: AsyncClient, *, name: str) -> Tuple[
     )
     assert reg.status_code == 201, reg.text
     user_id = uuid.UUID(reg.json()["user"]["id"])
+    await verify_test_user_email(email)
 
     login = await async_client.post(
         "/api/v1/auth/login",
@@ -124,6 +126,8 @@ async def test_analytics_migration_0018_upgrade_downgrade_and_constraints(async_
         rev = (await conn.execute(text("SELECT version_num FROM alembic_version"))).scalar_one()
     assert has_table_after_up is True
     assert rev == "0018_analytics_snapshots"
+    await asyncio.to_thread(command.upgrade, alembic_cfg, "head")
+    await engine.dispose()
 
     # Verify DB-level UNIQUE(business_id, date) and CHECK(non-negative)
     owner_uid, _token, biz_id = await _create_owner_business(async_client)

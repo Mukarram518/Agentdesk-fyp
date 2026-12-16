@@ -160,6 +160,30 @@ class PublicWidgetSessionResponse(BaseModel):
     )
 
 
+class InternalHostedSessionRequest(BaseModel):
+    """Internal server-to-server payload for minting a first-party hosted public chat JWT."""
+
+    model_config = ConfigDict(
+        extra="forbid",
+    )
+
+    public_widget_id: uuid.UUID = Field(
+        ...,
+        description="Non-secret public widget UUID identifying the business widget.",
+    )
+    origin: str = Field(
+        ...,
+        min_length=1,
+        max_length=255,
+        description="Trusted AgentDesk frontend origin serving the public shareable chat link.",
+    )
+    previous_token: Optional[str] = Field(
+        default=None,
+        max_length=4096,
+        description="Optional expiring/expired hosted widget token to preserve visitor continuity.",
+    )
+
+
 class PublicWidgetEmbedConfigResponse(BaseModel):
     """Sanitized public configuration returned for hosted widget CSP headers and UI setup.
 

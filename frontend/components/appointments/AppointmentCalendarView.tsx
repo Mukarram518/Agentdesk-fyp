@@ -289,9 +289,9 @@ export function AppointmentCalendarView({
                           {statusMeta.label}
                         </Badge>
                       </div>
-                      <p dir="auto" className="text-xs font-medium text-main-text">
-                        {appt.customer_name} ·{" "}
-                        <span className="text-secondary-text font-normal">
+                      <p className="text-xs font-medium text-main-text">
+                        <span dir="auto">{appt.customer_name}</span> ·{" "}
+                        <span dir="auto" className="text-secondary-text font-normal">
                           {formatNullableAppointmentText(
                             appt.service,
                             "General"

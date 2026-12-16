@@ -85,6 +85,9 @@ async def test_alembic_0016_whatsapp_foundation_upgrade_downgrade_preserves_data
     assert script.get_current_head() in (
         "0017_whatsapp_delivery_states",
         "0018_analytics_snapshots",
+        "0019_notification_email",
+        "0020_notifications_system",
+        "0021_auth_verify_and_reset",
     )
     rev = script.get_revision("0016_whatsapp_foundation")
     assert rev is not None
@@ -341,7 +344,12 @@ async def test_alembic_0017_downgrade_succeeds_without_sending_or_ambiguous_rows
             rev_row = await conn.execute(
                 text("SELECT version_num FROM alembic_version LIMIT 1")
             )
-            assert rev_row.scalar_one() == "0018_analytics_snapshots"
+            assert rev_row.scalar_one() in (
+                "0018_analytics_snapshots",
+                "0019_notification_email",
+                "0020_notifications_system",
+                "0021_auth_verify_and_reset",
+            )
     finally:
         await _cleanup_businesses(biz_id)
 

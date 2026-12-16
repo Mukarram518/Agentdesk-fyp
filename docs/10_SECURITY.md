@@ -340,29 +340,25 @@ Passwords must never be:
 
 
 
-\# 8. Password Validation
+\# 8. Password \& Input Validation
 
 
 
-Registration/password changes should enforce reasonable requirements.
+New user registration and password creation enforce consistent complexity rules while preserving login compatibility for existing accounts:
 
 
 
-Examples:
+\* Length: 8–128 characters
 
+\* At least one uppercase ASCII letter (`A-Z`), one lowercase ASCII letter (`a-z`), one digit (`0-9`), and one special character
 
+\* Rejects empty, whitespace-only, control characters, and leading/trailing whitespace
 
-\* Minimum length
+\* Login verification authenticates existing password hashes without imposing new registration complexity checks on existing users
 
-\* Reject obviously invalid input
+\* Emails are trimmed, lowercased, syntax-checked, and bounded to 254 characters
 
-\* Prevent accidental whitespace-only passwords
-
-\* Do not impose unnecessary complexity rules that harm usability
-
-
-
-The exact policy can be configured.
+\* Owner-entered Pakistani phone numbers accept recognized mobile formats (`+923...`, `00923...`, `923...`, `03XX...`, Urdu/Arabic-Indic numerals) and normalize strictly to `+923XXXXXXXXX` (landlines such as `021...` are rejected), while preserving international E.164 support for inbound WhatsApp customers
 
 
 

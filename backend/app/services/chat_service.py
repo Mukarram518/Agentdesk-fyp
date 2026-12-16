@@ -35,6 +35,7 @@ from app.core.exceptions import (
 from app.core.widget_auth import (
     generate_widget_token,
     normalize_origin,
+    validate_preview_origin,
     validate_public_origin_policy,
     verify_widget_token_for_refresh,
 )
@@ -164,6 +165,88 @@ class ChatService:
         self.lock_ttl_seconds = lock_ttl_seconds
         self.lock_heartbeat_interval = lock_heartbeat_interval
 
+    async def _issue_public_widget_token(
+        self,
+        db: AsyncSession,
+        *,
+        public_widget_id: uuid.UUID,
+        policy_origin: str,
+        previous_token: Optional[str],
+        is_hosted_link: bool,
+    ) -> PublicWidgetSessionResponse:
+        """Shared session issuance flow for public third-party widget and first-party hosted chat links."""
+        business = await self.business_repo.get_by_public_widget_id(
+            db=db,
+            public_widget_id=public_widget_id,
+            only_active=True,
+        )
+        if business is None:
+            raise WidgetBusinessNotFoundError()
+
+        if is_hosted_link:
+            if not validate_preview_origin(policy_origin):
+                logger.warning(
+                    "Rejected hosted public chat session for untrusted origin on business=%s",
+                    business.id,
+                )
+                raise WidgetOriginNotAllowedError(
+                    "Origin is not authorized for hosted public chat."
+                )
+        elif not business.is_origin_allowed(policy_origin):
+            logger.warning(
+                f"Rejected public widget session for disallowed origin on business={business.id}"
+            )
+            raise WidgetOriginNotAllowedError()
+
+        db_config = await self.agent_config_service.get_config(db, business_id=business.id)
+        agent_config = db_config if db_config is not None else AgentConfig(business_id=business.id)
+        if not agent_config.chat_enabled:
+            logger.warning(
+                f"Rejected public widget session on disabled chat channel for business={business.id}"
+            )
+            raise ChatDisabledError("Chat is currently disabled for this business.")
+
+        settings = get_settings()
+        validity_minutes = settings.WIDGET_TOKEN_EXPIRE_MINUTES or 15
+        now = datetime.now(timezone.utc)
+        expires_at = now + timedelta(minutes=validity_minutes)
+
+        visitor_session_id: Optional[str] = None
+        if isinstance(previous_token, str) and previous_token.strip():
+            prev_payload = verify_widget_token_for_refresh(previous_token.strip())
+            if (
+                prev_payload is not None
+                and prev_payload.business_id == business.id
+                and prev_payload.origin == policy_origin
+                and prev_payload.token_version == business.widget_token_version
+                and prev_payload.is_hosted_link == is_hosted_link
+            ):
+                visitor_session_id = prev_payload.visitor_session_id or prev_payload.jti
+
+        token = generate_widget_token(
+            business_id=business.id,
+            expire_minutes=validity_minutes,
+            issued_at=now,
+            is_preview=False,
+            is_hosted_link=is_hosted_link,
+            origin=policy_origin,
+            token_version=business.widget_token_version,
+            user_id=None,
+            visitor_session_id=visitor_session_id,
+        )
+
+        logger.info(
+            "Issued %s widget session token for business_id=%s token_version=%s",
+            "hosted-link" if is_hosted_link else "public",
+            business.id,
+            business.widget_token_version,
+        )
+
+        return PublicWidgetSessionResponse(
+            token=token,
+            expires_at=expires_at,
+        )
+
     async def create_public_widget_session(
         self,
         db: AsyncSession,
@@ -194,63 +277,40 @@ class ChatService:
                 "Origin is not authorized for this business or widget token."
             )
 
-        business = await self.business_repo.get_by_public_widget_id(
-            db=db,
+        return await self._issue_public_widget_token(
+            db,
             public_widget_id=public_widget_id,
-            only_active=True,
+            policy_origin=policy_origin,
+            previous_token=previous_token,
+            is_hosted_link=False,
         )
-        if business is None:
-            raise WidgetBusinessNotFoundError()
 
-        if not business.is_origin_allowed(policy_origin):
-            logger.warning(
-                f"Rejected public widget session for disallowed origin on business={business.id}"
+    async def create_hosted_chat_session(
+        self,
+        db: AsyncSession,
+        public_widget_id: uuid.UUID,
+        origin: str,
+        *,
+        previous_token: Optional[str] = None,
+    ) -> PublicWidgetSessionResponse:
+        """Issues a short-lived public chat JWT exclusively for AgentDesk's hosted /chat/{id} route.
+
+        Validates origin against trusted AgentDesk frontend origins (never arbitrary external origins)
+        without loosening business.allowed_origins requirements for third-party embeds.
+        """
+        normalized_origin = normalize_origin(origin)
+        if not normalized_origin or not validate_preview_origin(normalized_origin):
+            logger.warning("Rejected hosted public chat session for untrusted origin.")
+            raise WidgetOriginNotAllowedError(
+                "Origin is not authorized for hosted public chat."
             )
-            raise WidgetOriginNotAllowedError()
 
-        db_config = await self.agent_config_service.get_config(db, business_id=business.id)
-        agent_config = db_config if db_config is not None else AgentConfig(business_id=business.id)
-        if not agent_config.chat_enabled:
-            logger.warning(
-                f"Rejected public widget session on disabled chat channel for business={business.id}"
-            )
-            raise ChatDisabledError("Chat is currently disabled for this business.")
-
-        settings = get_settings()
-        validity_minutes = settings.WIDGET_TOKEN_EXPIRE_MINUTES or 15
-        now = datetime.now(timezone.utc)
-        expires_at = now + timedelta(minutes=validity_minutes)
-
-        visitor_session_id: Optional[str] = None
-        if isinstance(previous_token, str) and previous_token.strip():
-            prev_payload = verify_widget_token_for_refresh(previous_token.strip())
-            if (
-                prev_payload is not None
-                and prev_payload.business_id == business.id
-                and prev_payload.origin == policy_origin
-                and prev_payload.token_version == business.widget_token_version
-            ):
-                visitor_session_id = prev_payload.visitor_session_id or prev_payload.jti
-
-        token = generate_widget_token(
-            business_id=business.id,
-            expire_minutes=validity_minutes,
-            issued_at=now,
-            is_preview=False,
-            origin=policy_origin,
-            token_version=business.widget_token_version,
-            user_id=None,
-            visitor_session_id=visitor_session_id,
-        )
-
-        logger.info(
-            f"Issued public widget session token for business_id={business.id} "
-            f"token_version={business.widget_token_version}"
-        )
-
-        return PublicWidgetSessionResponse(
-            token=token,
-            expires_at=expires_at,
+        return await self._issue_public_widget_token(
+            db,
+            public_widget_id=public_widget_id,
+            policy_origin=normalized_origin,
+            previous_token=previous_token,
+            is_hosted_link=True,
         )
 
     async def get_public_embed_config(

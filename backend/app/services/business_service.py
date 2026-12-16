@@ -1,14 +1,30 @@
 """Business service coordinating business creation, tenant validation, and memberships."""
 
+from datetime import datetime, timedelta, timezone
+import hashlib
+import hmac
 import re
-import uuid
+import secrets
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlencode
+import uuid
 from fastapi import HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import get_settings
 from app.core.logging import logger
+from app.core.validators import (
+    MAX_APPOINTMENT_DURATION_MINUTES,
+    normalize_email_or_raise,
+)
 from app.core.widget_auth import validate_allowed_origins
+from app.providers.email import (
+    EmailMessage,
+    EmailProvider,
+    get_email_provider,
+    render_notification_email_verification_email,
+)
 from app.models.business import (
     Business,
     validate_business_timezone,
@@ -375,9 +391,10 @@ class BusinessService:
                     isinstance(default_appointment_duration_minutes, bool)
                     or not isinstance(default_appointment_duration_minutes, int)
                     or default_appointment_duration_minutes <= 0
+                    or default_appointment_duration_minutes > MAX_APPOINTMENT_DURATION_MINUTES
                 ):
                     raise ValueError(
-                        "default_appointment_duration_minutes must be a positive integer."
+                        f"default_appointment_duration_minutes must be an integer between 1 and {MAX_APPOINTMENT_DURATION_MINUTES}."
                     )
             clean_duration = default_appointment_duration_minutes
         except ValueError as exc:
@@ -404,6 +421,344 @@ class BusinessService:
             f"timezone={updated.timezone} default_duration={updated.default_appointment_duration_minutes}"
         )
         return updated
+
+    NOTIFICATION_EMAIL_VERIFICATION_TTL_MINUTES = 30
+
+    @staticmethod
+    def _hash_verification_token(raw_token: str) -> str:
+        return hashlib.sha256(raw_token.encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def build_notification_settings_payload(
+        business: Business,
+        *,
+        owner_login_email: Optional[str],
+    ) -> Dict[str, Any]:
+        """Constructs safe notification-settings state showing separation of concerns."""
+        now = datetime.now(timezone.utc)
+        suggested_login = (
+            owner_login_email.strip().lower()
+            if isinstance(owner_login_email, str) and owner_login_email.strip()
+            else None
+        )
+        configured = getattr(business, "notification_email", None)
+        is_verified = bool(getattr(business, "notification_email_verified", False))
+        verified_at = getattr(business, "notification_email_verified_at", None)
+        token_hash = getattr(business, "notification_email_verification_token_hash", None)
+        expires_at = getattr(business, "notification_email_verification_expires_at", None)
+
+        if configured:
+            verification_required = not is_verified
+            delivery_enabled = is_verified
+            effective_recipient = configured if is_verified else None
+            pending_verification = bool(
+                verification_required
+                and token_hash
+                and expires_at is not None
+                and expires_at > now
+            )
+        else:
+            verification_required = False
+            delivery_enabled = bool(suggested_login)
+            effective_recipient = suggested_login
+            pending_verification = False
+
+        return {
+            "business_id": business.id,
+            "notification_email": configured,
+            "notification_email_verified": is_verified,
+            "notification_email_verified_at": verified_at,
+            "suggested_login_email": suggested_login,
+            "effective_recipient_email": effective_recipient,
+            "delivery_enabled": delivery_enabled,
+            "verification_required": verification_required,
+            "pending_verification": pending_verification,
+            "google_calendar_account_email": getattr(
+                business, "google_calendar_account_email", None
+            ),
+            "updated_at": business.updated_at,
+        }
+
+    async def get_notification_settings(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        owner_login_email: Optional[str],
+    ) -> Dict[str, Any]:
+        """Retrieves notification email configuration and verification status for owner's business."""
+        business = await self.get_widget_settings(db, business_id=business_id)
+        return self.build_notification_settings_payload(
+            business,
+            owner_login_email=owner_login_email,
+        )
+
+    async def update_notification_email(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        owner_login_email: Optional[str],
+        notification_email: Optional[str],
+    ) -> Business:
+        """Sets or clears the business notification email without affecting login or Google Calendar."""
+        business = await self.get_widget_settings(db, business_id=business_id)
+        normalized_login = (
+            owner_login_email.strip().lower()
+            if isinstance(owner_login_email, str) and owner_login_email.strip()
+            else None
+        )
+
+        if notification_email is None or not str(notification_email).strip():
+            updated = await self.business_repo.update_notification_email(
+                db,
+                business_id=business.id,
+                notification_email=None,
+                verified=False,
+                verified_at=None,
+                clear_verification_token=True,
+            )
+            if updated is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Business not found.",
+                )
+            return updated
+
+        try:
+            normalized_target = normalize_email_or_raise(
+                notification_email, field_name="Notification email"
+            )
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail=str(exc),
+            ) from exc
+
+        # If owner enters their already-authenticated login email, mark verified immediately
+        if normalized_login and normalized_target == normalized_login:
+            updated = await self.business_repo.update_notification_email(
+                db,
+                business_id=business.id,
+                notification_email=normalized_target,
+                verified=True,
+                verified_at=datetime.now(timezone.utc),
+                clear_verification_token=True,
+            )
+            if updated is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Business not found.",
+                )
+            return updated
+
+        # Preserve verified status only if the exact verified alternative email is re-submitted
+        if (
+            business.notification_email == normalized_target
+            and bool(business.notification_email_verified)
+        ):
+            return business
+
+        updated = await self.business_repo.update_notification_email(
+            db,
+            business_id=business.id,
+            notification_email=normalized_target,
+            verified=False,
+            verified_at=None,
+            clear_verification_token=True,
+        )
+        if updated is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Business not found.",
+            )
+        return updated
+
+    async def update_current_business(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        owner_login_email: Optional[str],
+        fields_set: set[str],
+        name: Optional[str] = None,
+        notification_email: Optional[str] = None,
+        timezone_name: Optional[str] = None,
+        default_appointment_duration_minutes: Optional[int] = None,
+    ) -> Business:
+        """Applies partial business profile & notification_email updates for PATCH /businesses/current."""
+        if not fields_set:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="At least one business setting must be provided.",
+            )
+
+        updated: Optional[Business] = None
+        if any(
+            k in fields_set
+            for k in ("name", "timezone", "default_appointment_duration_minutes")
+        ):
+            updated = await self.business_repo.update_business_profile(
+                db,
+                business_id=business_id,
+                name=name if "name" in fields_set else None,
+                timezone_name=timezone_name if "timezone" in fields_set else None,
+                default_appointment_duration_minutes=(
+                    default_appointment_duration_minutes
+                    if "default_appointment_duration_minutes" in fields_set
+                    else None
+                ),
+            )
+            if updated is None:
+                raise HTTPException(
+                    status_code=status.HTTP_404_NOT_FOUND,
+                    detail="Business not found.",
+                )
+
+        if "notification_email" in fields_set:
+            updated = await self.update_notification_email(
+                db,
+                business_id=business_id,
+                owner_login_email=owner_login_email,
+                notification_email=notification_email,
+            )
+
+        if updated is None:
+            updated = await self.get_widget_settings(db, business_id=business_id)
+        return updated
+
+    async def send_notification_email_verification(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        email_provider: Optional[EmailProvider] = None,
+    ) -> Tuple[str, int]:
+        """Generates a single-use verification token, commits its hash, and emails the alternative recipient."""
+        business = await self.get_widget_settings(db, business_id=business_id)
+        target_email = getattr(business, "notification_email", None)
+        if not target_email:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Save an alternative notification email before requesting verification.",
+            )
+        if bool(getattr(business, "notification_email_verified", False)):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This notification email is already verified.",
+            )
+
+        raw_token = secrets.token_urlsafe(24)
+        token_hash = self._hash_verification_token(raw_token)
+        expires_minutes = self.NOTIFICATION_EMAIL_VERIFICATION_TTL_MINUTES
+        expires_at = datetime.now(timezone.utc) + timedelta(minutes=expires_minutes)
+
+        updated = await self.business_repo.set_notification_email_verification_token(
+            db,
+            business_id=business.id,
+            token_hash=token_hash,
+            expires_at=expires_at,
+        )
+        if updated is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Business not found.",
+            )
+        await db.commit()
+        await db.refresh(updated)
+
+        settings = get_settings()
+        base_frontend = (settings.FRONTEND_URL or "http://localhost:3000").rstrip("/")
+        verification_url = f"{base_frontend}/settings?{urlencode({'notification_verify_token': raw_token})}"
+        subject, html_body, text_body = render_notification_email_verification_email(
+            business_name=updated.name,
+            verification_email=target_email,
+            verification_url=verification_url,
+            verification_code=raw_token,
+            expires_minutes=expires_minutes,
+        )
+
+        provider = email_provider or get_email_provider()
+        try:
+            send_res = await provider.send(
+                EmailMessage(
+                    recipient=target_email,
+                    subject=subject,
+                    html_body=html_body,
+                    text_body=text_body,
+                    from_email=getattr(settings, "EMAIL_FROM", None),
+                    metadata={
+                        "business_id": str(updated.id),
+                        "purpose": "notification_email_verification",
+                    },
+                )
+            )
+            if not send_res.success:
+                raise RuntimeError(send_res.error or "Email send unsuccessful.")
+        except Exception as exc:
+            logger.warning(
+                f"Failed to send notification email verification for business_id={updated.id}: "
+                f"{type(exc).__name__}"
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Unable to send verification email right now. Please try again later.",
+            ) from exc
+
+        logger.info(
+            f"Dispatched notification email verification for business_id={updated.id}"
+        )
+        return target_email, expires_minutes
+
+    async def verify_notification_email(
+        self,
+        db: AsyncSession,
+        *,
+        business_id: uuid.UUID,
+        token: str,
+    ) -> Business:
+        """Verifies a pending alternative notification email with constant-time hash comparison."""
+        business = await self.get_widget_settings(db, business_id=business_id)
+        if not business.notification_email:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="No alternative notification email is configured for this business.",
+            )
+        if bool(business.notification_email_verified):
+            return business
+
+        stored_hash = business.notification_email_verification_token_hash
+        expires_at = business.notification_email_verification_expires_at
+        if not stored_hash or expires_at is None:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="No pending verification request was found. Please send a new verification email.",
+            )
+
+        if datetime.now(timezone.utc) > expires_at:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="This verification token has expired. Please request a new verification email.",
+            )
+
+        candidate_hash = self._hash_verification_token(token.strip())
+        if not hmac.compare_digest(candidate_hash, stored_hash):
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="Invalid verification code or link.",
+            )
+
+        verified = await self.business_repo.mark_notification_email_verified(
+            db,
+            business_id=business.id,
+        )
+        if verified is None:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Business not found.",
+            )
+        logger.info(f"Verified notification email for business_id={verified.id}")
+        return verified
 
 
 business_service = BusinessService()

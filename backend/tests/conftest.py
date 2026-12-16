@@ -6,6 +6,8 @@ import os
 os.environ["ENVIRONMENT"] = "testing"
 os.environ["DEBUG"] = "true"
 os.environ.setdefault("POSTGRES_TEST_DB", "agentdesk_test")
+os.environ["STT_PROVIDER"] = "mock"
+os.environ["TTS_PROVIDER"] = "mock"
 
 import pytest
 from httpx import AsyncClient, ASGITransport
@@ -53,3 +55,24 @@ async def async_client():
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as client:
         yield client
+
+
+async def verify_test_user_email(email: str) -> None:
+    """Marks a registered test user verified in the test DB so domain suites get a full session."""
+    from sqlalchemy import update
+    from app.core.database import async_session_factory
+    from app.models.user import User
+
+    normalized = email.strip().lower()
+    async with async_session_factory() as db:
+        await db.execute(
+            update(User)
+            .where(User.email == normalized)
+            .values(
+                is_verified=True,
+                email_verification_code_hash=None,
+                email_verification_expires_at=None,
+                email_verification_attempts=0,
+            )
+        )
+        await db.commit()

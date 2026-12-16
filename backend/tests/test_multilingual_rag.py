@@ -28,6 +28,7 @@ from httpx import AsyncClient
 from sqlalchemy import select
 
 from app.core.config import get_settings
+from tests.conftest import verify_test_user_email
 from app.core.database import async_session_factory
 from app.models.business import Business
 from app.models.knowledge import (
@@ -112,6 +113,7 @@ async def create_owner_with_business(
     )
     assert reg.status_code == 201
     user = reg.json()["user"]
+    await verify_test_user_email(email)
 
     login = await async_client.post(
         "/api/v1/auth/login",

@@ -190,7 +190,7 @@ export function VoiceControlPanel({
       )}
       {micPermission === "unsupported" && (
         <p className="text-[11px] text-status-warning" role="status">
-          Browser microphone recording APIs are unavailable in this environment.
+          Microphone recording is unavailable in this browser.
         </p>
       )}
 
@@ -203,6 +203,7 @@ export function VoiceControlPanel({
         >
           <input
             type="text"
+            dir="auto"
             value={simInput}
             onChange={(e) => setSimInput(e.target.value)}
             disabled={isBusy || isListening}

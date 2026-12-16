@@ -72,20 +72,29 @@ export function SearchSection() {
       <form onSubmit={handleSearchSubmit} className="space-y-3">
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
           <div className="relative flex-1">
-            <SearchIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-secondary-text pointer-events-none" />
+            <label htmlFor="kb-search-preview-input" className="sr-only">
+              Ask a question to search your business knowledge
+            </label>
+            <SearchIcon
+              aria-hidden="true"
+              className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-secondary-text pointer-events-none"
+            />
             <input
+              id="kb-search-preview-input"
               type="text"
               value={inputQuery}
               onChange={(e) => setInputQuery(e.target.value)}
               placeholder="Ask a question in English, Urdu (e.g. آپ کی فیس کتنی ہے؟), or Roman Urdu..."
               dir={queryDir}
-              className="w-full pl-10 pr-10 py-2.5 text-xs rounded-xl border border-border-main focus:outline-none focus:ring-2 focus:ring-cherry/30 bg-white shadow-2xs text-main-text"
+              className={`w-full pl-10 pr-10 py-2.5 text-xs rounded-xl border border-border-main focus:outline-none focus:ring-2 focus:ring-cherry/30 bg-white shadow-2xs text-main-text ${
+                queryDir === "rtl" ? "text-right" : "text-left"
+              }`}
             />
             {inputQuery && (
               <button
                 type="button"
                 onClick={handleClear}
-                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-secondary-text hover:text-main-text rounded-md"
+                className="absolute right-3 top-1/2 -translate-y-1/2 p-1 text-secondary-text hover:text-main-text rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40"
                 aria-label="Clear search input"
               >
                 <CloseIcon className="w-3.5 h-3.5" />

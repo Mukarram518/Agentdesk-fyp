@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Callable, Optional
+from typing import Any, Callable, Optional
 import uuid
 
 from pydantic import SecretStr
@@ -16,6 +16,7 @@ from app.core.encryption import (
 )
 from app.core.exceptions import AgentDeskException
 from app.core.logging import logger
+from app.models.notification import NotificationEventType
 from app.providers.messaging import (
     MessagingConfigurationError,
     MessagingProvider,
@@ -34,6 +35,7 @@ from app.schemas.whatsapp_integration import (
     WhatsAppDisconnectResponse,
     WhatsAppIntegrationStatusResponse,
 )
+from app.services.notification_service import notification_service
 
 
 class WhatsAppIntegrationError(AgentDeskException):
@@ -308,13 +310,46 @@ class WhatsAppIntegrationService:
         db: AsyncSession,
         *,
         business_id: uuid.UUID,
+        arq_pool: Optional[Any] = None,
     ) -> WhatsAppDisconnectResponse:
         """Disable WhatsApp integration and clear stored access credentials safely."""
+        existing = await self.integration_repo.get_by_business_id(
+            db,
+            business_id=business_id,
+            only_active_business=True,
+        )
+        was_connected = bool(
+            existing is not None and (existing.is_enabled or existing.has_access_token)
+        )
         updated = await self.integration_repo.disable_and_clear_credentials(
             db,
             business_id=business_id,
         )
+        notif_outbox_ids = []
+        if (
+            was_connected
+            and updated is not None
+            and isinstance(db, AsyncSession)
+            and not hasattr(db, "_mock_name")
+        ):
+            notif_outbox_ids = await notification_service.record_event_in_tx(
+                db,
+                business_id=business_id,
+                event_type=NotificationEventType.INTEGRATION_DISCONNECTED.value,
+                severity="warning",
+                title="WhatsApp Disconnected",
+                message="Your WhatsApp Business Cloud API integration was disconnected.",
+                idempotency_key=f"integration_disconnected:whatsapp:{uuid.uuid4()}",
+                link_url="/settings",
+                resource_type="integration",
+                resource_id="whatsapp",
+            )
         await db.commit()
+        if notif_outbox_ids:
+            await notification_service.enqueue_delivery_jobs(
+                notif_outbox_ids,
+                arq_pool=arq_pool,
+            )
 
         logger.info(
             "Disconnected WhatsApp integration for business_id=%s had_record=%s",

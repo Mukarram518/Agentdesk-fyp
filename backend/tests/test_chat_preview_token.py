@@ -39,6 +39,7 @@ from app.core.widget_auth import (
 )
 from app.models.business import Business
 from app.models.business_member import BusinessMember, MemberRole
+from tests.conftest import verify_test_user_email
 
 settings = get_settings()
 TEST_WIDGET_SECRET = "super-secret-widget-signing-key-for-tests-32b!"
@@ -80,6 +81,7 @@ async def create_user_and_token(
     )
     assert reg_res.status_code == 201
     user_data = reg_res.json()["user"]
+    await verify_test_user_email(email)
 
     login_res = await async_client.post(
         "/api/v1/auth/login",

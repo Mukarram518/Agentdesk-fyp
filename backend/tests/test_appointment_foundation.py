@@ -225,7 +225,7 @@ def test_appointment_orm_validation_reuses_contact_validation():
         scheduled_at=slot_time,
     )
     assert appt.customer_name == "Ayesha   Tariq"
-    assert appt.customer_phone == "03001234567"
+    assert appt.customer_phone == "+923001234567"
     assert appt.customer_email == "ayesha@example.com"
     assert appt.scheduled_at.tzinfo == timezone.utc
     assert appt.scheduled_at == datetime(2026, 12, 10, 9, 0, tzinfo=timezone.utc)
@@ -524,6 +524,9 @@ async def test_alembic_0014_appointments_migration_upgrade_and_downgrade_on_test
         "0016_whatsapp_foundation",
         "0017_whatsapp_delivery_states",
         "0018_analytics_snapshots",
+        "0019_notification_email",
+        "0020_notifications_system",
+        "0021_auth_verify_and_reset",
     )
     rev = script.get_revision("0014_appointments_table")
     assert rev is not None

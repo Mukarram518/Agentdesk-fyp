@@ -81,7 +81,7 @@ def get_email_provider(
         }
         provider: EmailProvider = MockEmailProvider(**mock_kwargs)
     elif selected == "console":
-        provider = ConsoleEmailProvider()
+        provider = ConsoleEmailProvider(environment=env_name)
     else:
         smtp_password = (
             kwargs["password"]

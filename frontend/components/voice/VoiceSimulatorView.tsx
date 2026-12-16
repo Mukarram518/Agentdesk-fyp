@@ -39,7 +39,7 @@ export function VoiceSimulatorView({ businessId, store }: VoiceSimulatorViewProp
           <button
             type="button"
             onClick={clearError}
-            className="p-0.5 rounded hover:bg-status-error/10 focus:outline-none"
+            className="p-0.5 rounded hover:bg-status-error/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-cherry/40"
             aria-label="Dismiss voice error notice"
           >
             <CloseIcon className="w-3.5 h-3.5" />

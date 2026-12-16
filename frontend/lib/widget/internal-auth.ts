@@ -13,6 +13,7 @@ import { isValidWidgetUuid, validatePublicOriginPolicy } from "@/lib/widget/csp"
 
 export const INTERNAL_AUTH_PROTOCOL_VERSION = "v1";
 export const INTERNAL_WIDGET_EMBED_CONFIG_PATH = "/api/v1/internal/widget/embed-config";
+export const INTERNAL_WIDGET_HOSTED_SESSION_PATH = "/api/v1/internal/widget/hosted-session";
 export const INTERNAL_TIMESTAMP_HEADER = "X-AgentDesk-Internal-Timestamp";
 export const INTERNAL_NONCE_HEADER = "X-AgentDesk-Internal-Nonce";
 export const INTERNAL_SIGNATURE_HEADER = "X-AgentDesk-Internal-Signature";
@@ -37,6 +38,8 @@ export interface InternalCanonicalMessageParams {
 }
 
 export interface SignedInternalHeadersOptions {
+  method?: string;
+  path?: string;
   timestampSeconds?: number;
   nonce?: string;
   secretOverride?: string;
@@ -121,6 +124,8 @@ export function createSignedInternalEmbedConfigHeaders(
   const nonce = options.nonce ?? generateInternalRequestNonce();
   const signature = signInternalEmbedConfigRequest({
     secret,
+    method: options.method,
+    path: options.path,
     publicWidgetId,
     timestamp,
     nonce,

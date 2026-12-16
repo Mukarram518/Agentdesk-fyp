@@ -158,9 +158,9 @@ export function LeadInboxView({
             <LeadsIcon className="w-5 h-5" />
           </div>
           <div>
-            <h2 className="text-xl sm:text-2xl font-bold tracking-tight text-main-text">
+            <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-main-text">
               Leads
-            </h2>
+            </h1>
             <p className="text-xs sm:text-sm text-secondary-text mt-0.5">
               Review captured business leads, update follow-up status, and export filtered CSV reports.
             </p>

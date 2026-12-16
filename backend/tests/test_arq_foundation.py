@@ -20,6 +20,7 @@ from app.core.config import get_settings
 from app.core.redis import get_redis_client
 from app.main import app
 from app.worker.tasks import (
+    deliver_notification_outbox_event,
     notify_owner_new_lead,
     process_knowledge_file,
     process_whatsapp_inbound_event,
@@ -75,6 +76,7 @@ def test_worker_settings_defaults():
     assert WorkerSettings.functions == [
         process_knowledge_file,
         notify_owner_new_lead,
+        deliver_notification_outbox_event,
         process_whatsapp_inbound_event,
         send_whatsapp_outbound_message,
     ]

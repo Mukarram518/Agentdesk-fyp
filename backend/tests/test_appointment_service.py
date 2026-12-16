@@ -512,7 +512,7 @@ async def test_customer_ownership_verification_for_reschedule_and_cancel():
                 service="Dental Checkup",
             )
             assert appt.status == "confirmed"
-            assert appt.customer_phone == "03001234567"
+            assert appt.customer_phone == "+923001234567"
             assert appt.customer_email == "bilal@example.com"
 
             # Wrong business + conversation fails
@@ -587,6 +587,33 @@ async def test_customer_ownership_verification_for_reschedule_and_cancel():
                 customer_email="BILAL@example.com",
             )
             assert cancelled.status == "cancelled"
+
+            # Legacy DB row storing un-prefixed local '03007778899' still matches '+923007778899'
+            from sqlalchemy import text as sa_text
+
+            legacy_appt = await appointment_service.create_customer_appointment(
+                db,
+                business_id=biz1.id,
+                conversation_id=conv1.id,
+                customer_name="Legacy Row Customer",
+                customer_phone="03007778899",
+                scheduled_at=_local_dt(target_date, 11, 0),
+                service="Checkup",
+            )
+            await db.execute(
+                sa_text("UPDATE appointments SET customer_phone = '03007778899' WHERE id = :aid"),
+                {"aid": legacy_appt.id},
+            )
+            await db.commit()
+            legacy_rescheduled = await appointment_service.reschedule_customer_appointment(
+                db,
+                business_id=biz1.id,
+                conversation_id=conv1.id,
+                appointment_id=legacy_appt.id,
+                new_scheduled_at=_local_dt(target_date, 11, 30),
+                customer_phone="+92 300 7778899",
+            )
+            assert legacy_rescheduled.status == "rescheduled"
 
             # Customer cannot reschedule cancelled appointment even with the exact same timestamp
             with pytest.raises(AppointmentTransitionError):
